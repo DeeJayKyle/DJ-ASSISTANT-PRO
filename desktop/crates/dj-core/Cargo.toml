@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-rusqlite = { version = "0.41", features = ["bundled", "functions"] }
+rusqlite = { version = "0.41", features = ["bundled", "functions", "backup"] }
 lofty = "0.25"
 walkdir = "2.5"
 blake3 = "1.8"

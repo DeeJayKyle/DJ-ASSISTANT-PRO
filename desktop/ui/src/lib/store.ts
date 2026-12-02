@@ -79,10 +79,12 @@ export function useStore<T>(sel: (s: AppState) => T): T {
 export function go(page: Page, arg?: string | number | null) {
   const h = `#/${page}${arg != null ? `/${encodeURIComponent(String(arg))}` : ""}`;
   if (location.hash !== h) location.hash = h;
-  else setState({ route: parseHash(h) });
+  else { const route = parseHash(h); setState({ route, drawer: route.page === "library" && route.arg && /^\d+$/.test(route.arg) ? Number(route.arg) : null }); }
 }
 if (typeof window !== "undefined") {
-  window.addEventListener("hashchange", () => setState({ route: parseHash(location.hash), drawer: null }));
+  // "#/library/<id>" opens that track's details; any other move closes them.
+  const drawerFor = (r: Route) => (r.page === "library" && r.arg && /^\d+$/.test(r.arg) ? Number(r.arg) : null);
+  window.addEventListener("hashchange", () => { const route = parseHash(location.hash); setState({ route, drawer: drawerFor(route) }); });
 }
 
 let toastId = 0;
@@ -161,6 +163,11 @@ export function startPolling() {
 export async function boot() {
   applyPrefs(state.prefs);
   setKeyNotation(state.prefs.keyNotation);
+  // First run: make the first (local, no sign-in) account.
+  try {
+    const a = await api.accounts();
+    if (!a.accounts.length) await api.accountCreate("My library");
+  } catch { /* shown by refreshCore below */ }
   const settings = await refreshCore();
   const saved = settings?.ui_prefs as Partial<UiPrefs> | undefined;
   if (saved && Object.keys(saved).length) {

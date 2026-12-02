@@ -30,6 +30,7 @@ pub mod jobs;
 pub mod library;
 pub mod media;
 pub mod metadata;
+pub mod migrate2x;
 pub mod online;
 pub mod organize;
 pub mod paths;

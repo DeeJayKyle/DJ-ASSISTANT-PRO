@@ -294,10 +294,4 @@ pub const SERVICES: &[(&str, &str, &str, &str)] = &[
         "Answers questions about your library and the app, and proposes actions you approve. Choose Claude, ChatGPT, Gemini, Grok, Mistral, DeepSeek and more.",
         "Your messages to the assistant and the catalogue details its tools look up (titles, artists, genres, ratings and similar), to the AI service you choose. Never audio, file paths or personal documents. Needs that service's API key.",
     ),
-    (
-        "updates",
-        "App updates",
-        "Checks GitHub for a newer DJ Assistant and installs it when you agree.",
-        "Your app version and Windows platform, sent to GitHub when checking.",
-    ),
 ];

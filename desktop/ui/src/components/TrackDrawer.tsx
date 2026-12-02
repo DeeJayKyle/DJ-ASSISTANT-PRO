@@ -185,6 +185,7 @@ function Body({ d, save, spectrum, onClose, toggle, playing, pos, reloadTags }: 
             <p className="faint" style={{ fontSize: 12.5 }}>{spectrum.result.note}{spectrum.current ? "" : " The file changed since this was measured."}</p>
           </section>
         ) : null}
+        <SeratoMarkers id={d.row.id} />
         <section>
           <h4>File</h4>
           <dl className="kv" style={{ marginTop: 6 }}>
@@ -206,4 +207,29 @@ function Conf({ v }: { v: number | null }) {
   if (v == null) return null;
   const pct = Math.round(v * 100);
   return <span className={`badge ${pct >= 75 ? "ok" : pct >= 45 ? "" : "warn"}`} title="How sure the analysis is">{pct}% sure</span>;
+}
+
+interface SMark { kind: string; slot: number; start_ms: number; end_ms: number | null; color: string; name: string; locked: boolean }
+/** Serato's hot cues, loops and beatgrid, read from the file's tags (never written). */
+function SeratoMarkers({ id }: { id: number }) {
+  const m = useAsync(() => call<{ cues: SMark[]; loops: SMark[]; color: string | null; grid_bpm: number | null; beatgrid: unknown[] }>("serato_markers", { id }).catch(() => null), [id]);
+  const x = m.data;
+  if (!x || (!x.cues.length && !x.loops.length && !x.beatgrid.length)) return null;
+  const t = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor((ms % 60000) / 1000)).padStart(2, "0")}.${String(Math.floor((ms % 1000) / 100))}`;
+  return (
+    <section>
+      <h4>Serato cues & beatgrid <span className="badge ok" style={{ marginLeft: 6 }}>read-only</span></h4>
+      <div className="list">
+        {[...x.cues, ...x.loops].map((c) => (
+          <div key={c.kind + c.slot} className="item" style={{ fontSize: 13 }}>
+            <span className="dot" style={{ background: c.color }} />
+            <span style={{ width: 54 }}>{c.kind === "loop" ? `Loop ${c.slot}` : `Cue ${c.slot}`}</span>
+            <span className="num">{t(c.start_ms)}{c.end_ms != null ? ` – ${t(c.end_ms)}` : ""}</span>
+            <span className="grow faint ellipsis">{c.name}{c.locked ? " (locked)" : ""}</span>
+          </div>
+        ))}
+      </div>
+      {x.beatgrid.length ? <p className="faint" style={{ fontSize: 12.5 }}>Beatgrid with {x.beatgrid.length} marker{x.beatgrid.length === 1 ? "" : "s"}{x.grid_bpm ? `, ${x.grid_bpm.toFixed(2)} BPM` : ""}. Kept exactly as Serato wrote it.</p> : null}
+    </section>
+  );
 }

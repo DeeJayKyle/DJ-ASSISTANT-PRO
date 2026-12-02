@@ -144,6 +144,40 @@ impl Session {
         }
     }
 
+    /// The app's data folder.
+    pub fn base(&self) -> &Path {
+        &self.base
+    }
+
+    /// Create an account whose catalogue starts as a copy of `src` (a
+    /// verified, staged SQLite file), then open it. Used by the 2.x import.
+    pub fn create_from_file(&self, name: &str, src: &Path) -> Result<Account> {
+        let name = clean_name(name)?;
+        self.ensure_idle()?;
+        let mut book = lock(&self.book);
+        if book.accounts.iter().any(|a| a.name.to_lowercase() == name.to_lowercase()) {
+            return invalid(format!("there is already an account called “{name}”"));
+        }
+        let id = crate::scanner::new_uid(&name)[..12].to_string();
+        let dest = self.catalogue_path(&id);
+        if dest.exists() {
+            return invalid("an account folder with that id already exists; try again");
+        }
+        std::fs::create_dir_all(dest.parent().unwrap())?;
+        // SQLite's backup API makes a consistent copy of the staged file.
+        {
+            let from = rusqlite::Connection::open_with_flags(src, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            from.backup(rusqlite::MAIN_DB, &dest, rusqlite::backup::NO_PROGRESS)?;
+        }
+        let acct = Account { id, name, color: COLORS[book.accounts.len() % COLORS.len()].into(), created_at: now_ms() };
+        book.accounts.push(acct.clone());
+        let snapshot = book.clone();
+        drop(book);
+        self.write_book(&snapshot)?;
+        self.switch(&acct.id)?;
+        Ok(acct)
+    }
+
     /// The catalogue in use, if an account is open.
     pub fn app(&self) -> Option<Arc<App>> {
         lock(&self.current).as_ref().map(|c| c.app.clone())
@@ -322,6 +356,26 @@ impl Session {
             "account_rename" => {
                 self.rename(&arg::<String>(&args, "id")?, &arg::<String>(&args, "name")?)?;
                 Ok(self.summary())
+            }
+            "migration_sources" => {
+                let dir = arg::<Option<String>>(&args, "dir")?.map(PathBuf::from).or_else(crate::migrate2x::default_source_dir);
+                match dir {
+                    Some(d) => Ok(json!({"dir": d.to_string_lossy(), "catalogues": crate::migrate2x::find(&d)?, "history": crate::migrate2x::history(self)})),
+                    None => Ok(json!({"dir": null, "catalogues": [], "history": crate::migrate2x::history(self)})),
+                }
+            }
+            "migration_dry_run" => crate::migrate2x::dry_run(self, Path::new(&arg::<String>(&args, "path")?)),
+            "migration_import" => {
+                if !arg::<Option<bool>>(&args, "approved")?.unwrap_or(false) {
+                    return invalid("importing must be explicitly approved after the dry run");
+                }
+                crate::migrate2x::import(
+                    self,
+                    Path::new(&arg::<String>(&args, "path")?),
+                    &arg::<String>(&args, "name")?,
+                    &arg::<String>(&args, "source_hash")?,
+                    arg::<Option<bool>>(&args, "again")?.unwrap_or(false),
+                )
             }
             "account_delete" => {
                 let r = self.delete(&arg::<String>(&args, "id")?)?;

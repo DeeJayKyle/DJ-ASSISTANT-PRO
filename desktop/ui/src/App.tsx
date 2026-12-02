@@ -100,7 +100,8 @@ function TitleBar() {
 function Nav() {
   const route = useStore((s) => s.route);
   const collapsed = useStore((s) => s.prefs.navCollapsed);
-  const counts = useStore((s) => ({ crates: s.stats?.crates ?? 0, tracks: s.stats?.tracks ?? 0 }));
+  const stats = useStore((s) => s.stats);
+  const counts = { crates: stats?.crates ?? 0, tracks: stats?.tracks ?? 0 };
   return (
     <nav className="nav" aria-label="Main">
       {NAV.map((g) => (
@@ -192,7 +193,7 @@ function PageView() {
   switch (route.page) {
     case "home": return <HomePage />;
     case "library": return <LibraryPage />;
-    case "crates": return <CratesPage id={route.arg ? Number(route.arg) : null} />;
+    case "crates": return <CratesPage key={route.arg ?? ""} />;
     case "review": return <ReviewPage />;
     case "analysis": return <AnalysisPage />;
     case "duplicates": return <DuplicatesPage />;

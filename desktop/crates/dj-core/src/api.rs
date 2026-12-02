@@ -81,6 +81,11 @@ impl App {
 
     /// Open with online-service and credential implementations injected by
     /// the host (the desktop app). The core itself never touches the network.
+    /// The catalogue connection, for the 2.x importer's final steps.
+    pub(crate) fn conn_for_migration(&self) -> std::sync::MutexGuard<'_, rusqlite::Connection> {
+        lock(&self.conn)
+    }
+
     pub fn open_with(
         db_path: &Path,
         online: Arc<dyn crate::online::Online>,
@@ -543,7 +548,6 @@ impl App {
                     "chat_open"
                     | "privacy_acknowledged"
                     | "allow_file_changes"
-                    | "docs_enabled"
                     | "learning_enabled"
                     | "auto_update"
                     | "scan_video"

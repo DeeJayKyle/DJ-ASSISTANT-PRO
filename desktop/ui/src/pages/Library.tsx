@@ -98,7 +98,7 @@ export function LibraryPage() {
         </div>
         <div className="search" style={{ width: "min(420px, 100%)" }}>
           <Search size={15} />
-          <input id="library-search" className="input" placeholder="Search title, artist, album, genre, label, path…  (Ctrl+F)" value={text} onChange={(e) => setText(e.target.value)} aria-label="Search the library" onKeyDown={(e) => e.key === "Escape" && setText("")} />
+          <input id="library-search" type="search" className="input" placeholder="Search title, artist, album, genre, label, path…  (Ctrl+F)" value={text} onChange={(e) => setText(e.target.value)} aria-label="Search the library" onKeyDown={(e) => e.key === "Escape" && setText("")} />
         </div>
         <Btn onClick={() => setShowFilters((v) => !v)} aria-expanded={showFilters}><Filter size={15} />Filters{active.length ? ` (${active.length})` : ""}</Btn>
         <Btn icon onClick={() => setShowCols(true)} aria-label="Choose columns" title="Columns"><Columns3 size={15} /></Btn>
