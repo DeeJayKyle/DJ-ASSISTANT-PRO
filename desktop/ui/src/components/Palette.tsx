@@ -19,6 +19,8 @@ const COMMANDS: { label: string; page?: Page; run?: () => void; words: string }[
   { label: "Crate manager: empty and hidden crates", page: "cratemanager", words: "crate manager empty hidden tidy merge tree serato" },
   { label: "Playlist to crate (Spotify, CSV, M3U)", page: "playlist", words: "playlist spotify csv m3u match missing crate" },
   { label: "Riddims", page: "riddims", words: "riddim dancehall reggae group" },
+  { label: "Backup & restore, move library to a new drive", page: "backups", words: "backup restore test safety move migrate drive copy" },
+  { label: "New music intake", page: "intake", words: "new music intake downloads inbox import promo" },
   { label: "Low bitrate & upgrades", page: "quality", words: "quality bitrate upgrade spectrum compare" },
   { label: "Library health", page: "health", words: "health missing metadata errors offline" },
   { label: "Build a set", page: "sets", words: "set plan order gig prep" },

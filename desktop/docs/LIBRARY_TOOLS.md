@@ -1,10 +1,8 @@
 # Library tools (3.0)
 
-Built from the DJ's v3 feature list. This first set changes the **DJ Assistant
+Built from the DJ's v3 feature list. The first set changes the **DJ Assistant
 catalogue only**: music files and Serato's `_Serato_` folder are read, never written.
-Tools that move or copy files (backup and restore, library migration, new music
-intake) and tools that need real-hardware testing (cue points, USB/rekordbox prep)
-come in later pull requests.
+The second set copies or restores files, always previewed, approved and backed up.
 
 | Tool | Page | What it does | Safety | Status |
 |---|---|---|---|---|
@@ -14,6 +12,16 @@ come in later pull requests.
 | Crate manager | Library → Crate manager | Full crate tree with empty crates, crates with missing tracks and lookalike names flagged; remove empty crates; merge crates. Serato tab reads `Subcrates` and `neworder.pref`: empty crates, crates with missing files, crates possibly hidden | Crate lists only. Crates holding only missing tracks are never removed. Serato tab is read only | Verified (Linux) with built crate files; not yet on a real `_Serato_` folder |
 | Playlist to crate | Prepare → Playlist to crate | Matches a Spotify playlist link, a pasted list, a CSV (Exportify, spreadsheets) or an M3U/M3U8 against owned music; versions are never treated as the same track; tick matches → crate; missing list with store links and copy | Catalogue only. Spotify needs the Spotify service switched on and app keys; only the playlist id is sent | Verified (Linux) for text/CSV/M3U; Spotify fetch not tested live |
 | Riddims | Prepare → Riddims | Groups dancehall/reggae tracks by riddim from titles, albums, comments and confirmations; possible matches by tempo plus partial audio similarity; confirm/reject; make a crate | Confirming adds a `Riddim: Name` catalogue tag; files untouched | Verified (Linux) for named riddims; audio-based suggestions need tuning on real riddim albums |
+
+## Tools that copy or restore files
+
+| Tool | Page | What it does | Safety | Status |
+|---|---|---|---|---|
+| Backup | Safety → Backup & move | Verified copies of the catalogue (SQLite `VACUUM INTO`), chosen `_Serato_` folders and chosen music folders, into a new dated folder with `manifest.json` (size + BLAKE3 of every file) | Sources only read; copies written to temp names, read back and hash-checked before being named; free space checked first | Verified (Linux) |
+| Verify / test restore | same | Verify re-hashes every copy. Test restore restores catalogue and Serato parts into a scratch folder, runs SQLite `integrity_check`, parses `database V2` and crate files, hash-checks music, then deletes the scratch | Writes only to the app's own scratch folder | Verified (Linux) with built Serato files |
+| Restore | same | Preview lists every file that differs or is missing; restore needs approval plus typing RESTORE | Backup re-verified first (damaged → nothing touched); every file about to be replaced, and the current catalogue, copied to a pre-restore safety folder first; files not in the backup left alone; music restore needs "Allow file changes"; scans and jobs must be idle | Verified (Linux); not yet on a real Serato folder |
+| Library migration | Safety → Backup & move → Move library | Copies a music folder to a new, empty folder/drive with verification, then a separate approved switch repoints the catalogue (ids, crates, edits, analysis kept); switch back while the old folder exists | Never overwrites, never deletes originals; switch refuses if any track's copy is missing or a different size | Verified (Linux). Serato paths for the new drive (via the Serato export) **untested on real Serato** |
+| New music intake | Library → New music | Reviews audio in a folder (e.g. Downloads), flags files already owned (identical contents), copies ticked files into a library folder by pattern (`{genre}`, `{artist}`, `{album}`, `{year}`, `{label}`), scans them in and adds them to a crate | Sources only read; never overwrites; needs "Allow file changes"; preview and approval | Verified (Linux) |
 
 ## How the audio comparison works
 
@@ -26,5 +34,6 @@ Fingerprints only exist for analysed tracks.
 
 ## Schema
 
-Migration 11 adds `relinks` (approved relinks with the old row, for undo) and
-`riddim_reviews` (confirm/reject decisions). Nothing existing is altered.
+Migration 11 adds `relinks` (approved relinks with the old row, for undo),
+`riddim_reviews` (confirm/reject decisions), `backups` and `library_moves`.
+Nothing existing is altered.

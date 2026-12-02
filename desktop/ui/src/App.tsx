@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Activity, BadgeCheck, Bot, Copy, Database, Disc3, FileCog, FolderInput, Gauge, HeartPulse, Home, Library, ListMusic,
-  Minus, PanelLeftClose, FileQuestion, Layers, FolderTree, ListPlus, Music2, PanelLeftOpen, Radar, Search, Settings as Cog, Square, Waves, X,
+  Minus, PanelLeftClose, FileQuestion, Layers, FolderTree, ListPlus, Music2, ShieldCheck, Inbox, PanelLeftOpen, Radar, Search, Settings as Cog, Square, Waves, X,
 } from "lucide-react";
 import { isDesktop } from "./lib/api";
 import { getState as snapshot, go, setPrefs, setState, useStore, type Page } from "./lib/store";
@@ -29,6 +29,8 @@ import { VersionsPage } from "./pages/Versions";
 import { CrateManagerPage } from "./pages/CrateManager";
 import { PlaylistPage } from "./pages/Playlist";
 import { RiddimsPage } from "./pages/Riddims";
+import { BackupsPage } from "./pages/Backups";
+import { IntakePage } from "./pages/Intake";
 
 interface NavItem { page: Page; label: string; icon: React.ReactNode; key?: string }
 const NAV: { group: string; items: NavItem[] }[] = [
@@ -40,6 +42,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
       { page: "crates", label: "Crates", icon: <ListMusic size={17} />, key: "Ctrl+2" },
       { page: "cratemanager", label: "Crate manager", icon: <FolderTree size={17} /> },
       { page: "missing", label: "Missing tracks", icon: <FileQuestion size={17} /> },
+      { page: "intake", label: "New music", icon: <Inbox size={17} /> },
       { page: "sources", label: "Folders & scans", icon: <FolderInput size={17} /> },
     ],
   },
@@ -67,6 +70,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
   {
     group: "Safety",
     items: [
+      { page: "backups", label: "Backup & move", icon: <ShieldCheck size={17} /> },
       { page: "files", label: "File changes", icon: <FileCog size={17} /> },
       { page: "migrate", label: "Import from 2.x", icon: <Database size={17} /> },
       { page: "settings", label: "Settings", icon: <Cog size={17} />, key: "Ctrl+," },
@@ -221,6 +225,8 @@ function PageView() {
     case "cratemanager": return <CrateManagerPage />;
     case "playlist": return <PlaylistPage />;
     case "riddims": return <RiddimsPage />;
+    case "backups": return <BackupsPage />;
+    case "intake": return <IntakePage />;
   }
 }
 

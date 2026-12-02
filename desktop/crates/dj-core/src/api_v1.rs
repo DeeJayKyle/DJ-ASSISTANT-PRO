@@ -58,7 +58,7 @@ impl App {
         invalid("no tracks given")
     }
 
-    fn start_job<F>(&self, kind: &str, f: F) -> Result<Value>
+    pub(crate) fn start_job<F>(&self, kind: &str, f: F) -> Result<Value>
     where
         F: FnOnce(&crate::scanner::ScanControl, &crate::jobs::Progress) -> Result<()>
             + Send

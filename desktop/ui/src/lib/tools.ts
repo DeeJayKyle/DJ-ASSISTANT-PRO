@@ -57,3 +57,46 @@ export const tools = {
   riddims: () => call<RiddimGroup[]>("riddims", { possible: true }),
   riddimReview: (ids: number[], name: string, decision: "confirmed" | "rejected") => call("riddim_review", { ids, name, decision }),
 };
+
+// ---- tools that copy or restore files ----
+export interface BackupPart { name: string; kind: "catalogue" | "serato" | "music"; source: string; files: number; bytes: number }
+export interface BackupRequest { dest: string; catalogue: boolean; serato_dirs: string[]; root_ids: number[]; label?: string | null }
+export interface BackupPlan { folder: string; parts: BackupPart[]; total_bytes: number; free_bytes: number | null; enough_space: boolean; warnings: string[] }
+export interface BackupRow {
+  id: number; path: string; exists: boolean; label: string | null; created_at: number; parts: BackupPart[]; files: number; bytes: number; complete: boolean;
+  verified_at: number | null; verify_ok: boolean | null; test_restored_at: number | null; test_restore_ok: boolean | null;
+}
+export interface RestorePreview {
+  catalogue: { tracks: number; crates: number; created_at: number } | null; changed: number; missing: number; same: number;
+  items: { part: string; target: string; status: "changed" | "missing"; size: number }[]; note: string;
+}
+export interface MovePlan { root_id: number; from: string; to: string; files: number; bytes: number; tracks: number; free_bytes: number | null; enough_space: boolean }
+export interface MoveRow { id: number; root_id: number; old_path: string; new_path: string; files: number; bytes: number; copied_at: number | null; switched_at: number | null; switched_back_at: number | null }
+export interface IntakeItem { from: string; to: string; artist: string | null; title: string | null; genre: string | null; bpm: number | null; size: number; status: "ready" | "owned" | "blocked"; note: string | null; owned_track_id: number | null }
+export interface IntakeArgs { source: string; root_id: number; template: string; crate_name: string | null }
+
+export const fileTools = {
+  backupPlan: (request: BackupRequest) => call<BackupPlan>("backup_plan", { request }),
+  backupStart: (request: BackupRequest) => call("backup_start", { request, approved: true }),
+  backupList: () => call<BackupRow[]>("backup_list"),
+  backupVerify: (path: string) => call("backup_verify", { path }),
+  backupTest: (path: string) => call("backup_test", { path }),
+  restorePreview: (path: string, parts: string[]) => call<RestorePreview>("restore_preview", { path, parts }),
+  restoreStart: (path: string, parts: string[]) => call("restore_start", { path, parts, approved: true }),
+  movePlan: (root_id: number, dest: string) => call<MovePlan>("library_move_plan", { root_id, dest }),
+  moveCopy: (root_id: number, dest: string) => call("library_move_copy", { root_id, dest, approved: true }),
+  moveSwitch: (id: number) => call<{ tracks: number; note: string }>("library_move_switch", { id, approved: true }),
+  moveBack: (id: number) => call<{ tracks: number }>("library_move_back", { id }),
+  moves: () => call<MoveRow[]>("library_moves"),
+  intakePlan: (a: IntakeArgs) => call<{ items: IntakeItem[]; root_path: string }>("intake_plan", { ...a }),
+  intakeStart: (a: IntakeArgs, chosen: string[]) => call("intake_start", { ...a, chosen, approved: true }),
+};
+
+/** Wait for a background job to finish and return its final state. */
+export async function waitJob(kind: string): Promise<import("./types").JobState> {
+  for (;;) {
+    const s = await call<import("./types").JobState>("job_status", { kind });
+    if (s.state !== "running" && s.state !== "paused") return s;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}

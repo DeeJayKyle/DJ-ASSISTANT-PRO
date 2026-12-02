@@ -143,7 +143,7 @@ try {
     expect(l.rows.length > 0, "spectrum results stored");
   });
 
-  for (const p of ["home", "review", "analysis", "duplicates", "quality", "health", "serato", "discovery", "sets", "migrate", "settings", "sources", "missing", "versions", "cratemanager", "playlist", "riddims"]) {
+  for (const p of ["home", "review", "analysis", "duplicates", "quality", "health", "serato", "discovery", "sets", "migrate", "settings", "sources", "missing", "versions", "cratemanager", "playlist", "riddims", "backups", "intake"]) {
     await step(`page renders without errors: ${p}`, async () => {
       const before = errors.length;
       await page.goto(`http://127.0.0.1:5199/#/${p}`);
@@ -187,6 +187,22 @@ try {
     await page.getByText(/E2E playlist.*created/).waitFor();
     const crates = await api("list_crates");
     expect(crates.some((c) => c.name === "E2E playlist" && c.track_count >= 1), "crate created");
+  });
+
+  await step("backup: catalogue backed up, test-restored through the UI", async () => {
+    const dest = join(tmp, "Backups");
+    mkdirSync(dest, { recursive: true });
+    await page.goto("http://127.0.0.1:5199/#/backups");
+    await page.getByRole("heading", { name: "Backup & move" }).waitFor();
+    page.once("dialog", (d) => d.accept(dest));
+    await page.getByRole("button", { name: /Choose destination and preview/ }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Start backup" }).click();
+    await page.getByText(/Backup finished/).waitFor({ timeout: 20000 });
+    await page.getByRole("button", { name: "Test restore" }).first().click();
+    await page.getByText("Test restore passed.").waitFor({ timeout: 20000 });
+    await shot("42-backups");
+    const list = await api("backup_list");
+    expect(list[0].test_restore_ok === true, "test restore recorded");
   });
 
   await step("layout holds at small and large window sizes", async () => {

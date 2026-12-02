@@ -515,6 +515,33 @@ CREATE TABLE riddim_reviews (
     decided_at INTEGER NOT NULL,
     PRIMARY KEY (track_id, riddim_key)
 );
+-- Backups made by DJ Assistant (verified copies with a manifest).
+CREATE TABLE backups (
+    id INTEGER PRIMARY KEY,
+    path TEXT NOT NULL,
+    label TEXT,
+    created_at INTEGER NOT NULL,
+    parts_json TEXT NOT NULL,
+    files INTEGER NOT NULL DEFAULT 0,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    complete INTEGER NOT NULL DEFAULT 0,
+    verified_at INTEGER,
+    verify_ok INTEGER,
+    test_restored_at INTEGER,
+    test_restore_ok INTEGER
+);
+-- Library folders copied to a new drive/folder and switched over.
+CREATE TABLE library_moves (
+    id INTEGER PRIMARY KEY,
+    root_id INTEGER NOT NULL REFERENCES library_roots(id) ON DELETE CASCADE,
+    old_path TEXT NOT NULL,
+    new_path TEXT NOT NULL,
+    files INTEGER NOT NULL DEFAULT 0,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    copied_at INTEGER,
+    switched_at INTEGER,
+    switched_back_at INTEGER
+);
 "#,
 ];
 
@@ -600,7 +627,7 @@ fn configure(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn migrate(conn: &Connection) -> Result<()> {
+pub(crate) fn migrate(conn: &Connection) -> Result<()> {
     let current: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if current > SCHEMA_VERSION {
         return Err(crate::error::Error::Invalid(format!(

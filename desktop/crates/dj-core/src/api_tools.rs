@@ -4,6 +4,15 @@
 use crate::api::{arg, lock, App};
 use crate::error::{invalid, Error, Result};
 use serde_json::{json, Value};
+use std::path::Path;
+
+fn approved(a: &Value, what: &str) -> Result<()> {
+    if arg::<Option<bool>>(a, "approved")?.unwrap_or(false) {
+        Ok(())
+    } else {
+        invalid(format!("{what} must be explicitly approved"))
+    }
+}
 
 impl App {
     pub(crate) fn dispatch_tools(&self, cmd: &str, a: &Value) -> Result<Value> {
@@ -104,6 +113,134 @@ impl App {
                     &arg::<String>(a, "name")?,
                     &arg::<String>(a, "decision")?,
                 )?
+            }
+            // ---------- backup and restore ----------
+            "backup_plan" => {
+                let req: crate::backup::Request = arg(a, "request")?;
+                json!(crate::backup::plan(&lock(&self.conn), &self.db_path, &req)?)
+            }
+            "backup_start" => {
+                approved(a, "a backup")?;
+                let req: crate::backup::Request = arg(a, "request")?;
+                let plan = crate::backup::plan(&lock(&self.conn), &self.db_path, &req)?;
+                let db = self.db_path.clone();
+                self.start_job("backup", move |ctl, p| {
+                    crate::backup::run(&db, &plan, ctl, p)
+                })?
+            }
+            "backup_list" => json!(crate::backup::list(&lock(&self.conn))?),
+            "backup_verify" | "backup_test" => {
+                let path: String = arg(a, "path")?;
+                crate::backup::read_manifest(Path::new(&path))?;
+                let (db, scratch, test) =
+                    (self.db_path.clone(), self.data_dir(), cmd == "backup_test");
+                self.start_job(cmd, move |ctl, p| {
+                    let r = if test {
+                        crate::backup::test_restore(Path::new(&path), &scratch, ctl, p)?
+                    } else {
+                        crate::backup::verify(Path::new(&path), Some(ctl), Some(p))?
+                    };
+                    let ok = r["ok"].as_bool().unwrap_or(false);
+                    crate::backup::record_check(
+                        &crate::db::open(&db)?,
+                        &path,
+                        if test { "test" } else { "verify" },
+                        ok,
+                    )?;
+                    crate::jobs::lock(p).result = Some(r);
+                    Ok(())
+                })?
+            }
+            "restore_preview" => {
+                let path: String = arg(a, "path")?;
+                let parts: Vec<String> = arg(a, "parts")?;
+                crate::backup::restore_preview(Path::new(&path), &parts)?
+            }
+            "restore_start" => {
+                approved(a, "restoring a backup")?;
+                let path: String = arg(a, "path")?;
+                let parts: Vec<String> = arg(a, "parts")?;
+                if parts.is_empty() {
+                    return invalid("choose what to restore");
+                }
+                if self.busy() {
+                    return Err(Error::Busy(
+                        "wait for scans and other background work to finish before restoring"
+                            .into(),
+                    ));
+                }
+                if parts.iter().any(|p| p.starts_with("music-"))
+                    && !crate::safe_write::enabled(&lock(&self.conn))?
+                {
+                    return invalid("restoring music files needs \"Allow file changes\" switched on in Settings");
+                }
+                let db = self.db_path.clone();
+                self.start_job("restore", move |ctl, p| {
+                    crate::backup::restore(&db, Path::new(&path), &parts, ctl, p)
+                })?
+            }
+            // ---------- library migration ----------
+            "library_move_plan" => json!(crate::libmove::plan(
+                &lock(&self.conn),
+                arg(a, "root_id")?,
+                &arg::<String>(a, "dest")?
+            )?),
+            "library_move_copy" => {
+                approved(a, "copying the library")?;
+                let plan = crate::libmove::plan(
+                    &lock(&self.conn),
+                    arg(a, "root_id")?,
+                    &arg::<String>(a, "dest")?,
+                )?;
+                let db = self.db_path.clone();
+                self.start_job("library_move", move |ctl, p| {
+                    crate::libmove::copy(&db, &plan, ctl, p)
+                })?
+            }
+            "library_move_switch" => {
+                approved(a, "switching the library to the new location")?;
+                if self.busy() {
+                    return Err(Error::Busy(
+                        "wait for scans and other background work to finish first".into(),
+                    ));
+                }
+                crate::libmove::switch(&lock(&self.conn), arg(a, "id")?)?
+            }
+            "library_move_back" => {
+                if self.busy() {
+                    return Err(Error::Busy(
+                        "wait for scans and other background work to finish first".into(),
+                    ));
+                }
+                crate::libmove::switch_back(&lock(&self.conn), arg(a, "id")?)?
+            }
+            "library_moves" => json!(crate::libmove::list(&lock(&self.conn))?),
+            // ---------- new music intake ----------
+            "intake_plan" => json!(crate::intake::plan(
+                &lock(&self.conn),
+                &arg::<String>(a, "source")?,
+                arg(a, "root_id")?,
+                &arg::<Option<String>>(a, "template")?.unwrap_or_else(|| "{genre}/{artist}".into()),
+                arg(a, "crate_name")?,
+            )?),
+            "intake_start" => {
+                approved(a, "adding new music")?;
+                if !crate::safe_write::enabled(&lock(&self.conn))? {
+                    return invalid("adding files to a library folder needs \"Allow file changes\" switched on in Settings");
+                }
+                let chosen: Vec<String> = arg(a, "chosen")?;
+                let plan = crate::intake::plan(
+                    &lock(&self.conn),
+                    &arg::<String>(a, "source")?,
+                    arg(a, "root_id")?,
+                    &arg::<Option<String>>(a, "template")?
+                        .unwrap_or_else(|| "{genre}/{artist}".into()),
+                    arg(a, "crate_name")?,
+                )?;
+                let db = self.db_path.clone();
+                self.start_job("intake", move |ctl, p| {
+                    crate::intake::run(&db, &plan, &chosen, ctl, p)
+                })?
             }
             _ => return invalid(format!("unknown command '{cmd}'")),
         })
