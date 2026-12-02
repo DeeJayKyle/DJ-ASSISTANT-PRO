@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import wave
@@ -84,7 +85,8 @@ def test_spectrum_tells_band_limited_from_full_band(tmp_path, no_ffmpeg):
     assert 15000 < b["cutoff_hz"] < 16800, b
     assert b["cliff_db"] > 20 and b["confidence"] > 0.5
     assert len(a["bands_db"]) == 24
-    assert a["decoder"] == ("wave" if no_ffmpeg else "ffmpeg")
+    # Without FFmpeg on PATH the worker falls back to Python's WAV reader.
+    assert a["decoder"] == ("wave" if no_ffmpeg or shutil.which("ffmpeg") is None else "ffmpeg")
 
 
 def test_spectrum_errors_on_silence_and_short_files(tmp_path):

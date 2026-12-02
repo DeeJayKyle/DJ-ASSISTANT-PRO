@@ -69,6 +69,8 @@ jobs:
         with: { node-version: "22", cache: npm, cache-dependency-path: desktop/package-lock.json }
       - name: Python worker deps
         run: pip install -r worker/requirements.txt -r worker/requirements-dev.txt
+      - name: FFmpeg (for worker tests only; not bundled)
+        run: choco install ffmpeg -y --no-progress
       - name: Rust tests on Windows (core, online)
         env: { DJ_WORKER_PYTHON: python }
         run: cargo test -p dj-core -p dj-online
