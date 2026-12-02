@@ -1,34 +1,52 @@
 # Install, upgrade, back up, troubleshoot
 
-## Install (preview builds)
+## Install and update from 2.x
 
-DJ Assistant Next is not released. Preview installers come from the
-"Desktop Next" GitHub Actions run on the rebuild branch (artifact
-`dj-assistant-next-windows-unsigned`). The installer is **not code-signed**, so
-Windows SmartScreen will warn ("Windows protected your PC" → More info → Run
-anyway). It installs per user, next to DJ Assistant 2.x, under its own name and
-data folder; it does not replace or update 2.x.
+DJ Assistant 3 **is the update to DJ Assistant 2.x**: same name, same install
+folder (`%LOCALAPPDATA%\DJ Assistant`), same program (`dj_assistant.exe`), same
+Start menu and desktop shortcuts, same Windows "Apps" entry. Install it over
+2.x by running the installer, or let 2.x's own updater install it (Settings →
+App updates in 2.x) once it is published as the latest release. The 2.x
+program files are replaced; your data is not touched by the installer.
 
-## Upgrade
+On its **first start**, it brings your 2.x library over automatically: every
+2.x account, with the same names, music folders, tracks, ratings, notes, tags,
+crates (with rules and nesting), analysis, suggestions, play history, saved
+sets and **settings**. Each catalogue is copied with a hash check, verified
+table by table, and the account you last used opens. A note at the top of the
+app says what came over. The 2.x files are only read and stay as they were.
+API keys saved in 2.x (Windows Credential Manager) are used as they are.
 
-Install a newer preview over the old one. The catalogue is upgraded by numbered
-migrations; a catalogue made by a *newer* version is refused rather than
-changed. This build never updates itself.
+The installer is **not code-signed** yet, so Windows SmartScreen may warn
+("Windows protected your PC" → More info → Run anyway).
+
+## Updates
+
+Settings → About → Check for updates. Updates come from the same signed
+channel and key as 2.x, are only checked when you ask, and keep your data.
+
+## Going back to 2.x
+
+Install DJ Assistant 2.7.0 over this version. Its data folder was never
+changed, so it opens your library exactly as you left it in 2.x (changes made
+in version 3 stay in the `v3` folder).
 
 ## Where things live
 
 | What | Where |
 |---|---|
-| Catalogues | `%APPDATA%\com.deejaykyle.djassistant.next\` (`accounts.json`, `accounts\<id>\catalogue.sqlite3`) |
+| Catalogues | `%APPDATA%\com.deejaykyle.djassistant\v3\` (`accounts.json`, `catalogue.sqlite3`, `accounts\<id>\catalogue.sqlite3`) |
+| 2.x data (only read) | `%APPDATA%\com.deejaykyle.djassistant\` |
+| Update from 2.x | `…\v3\upgraded-from-2x.json` (what came over), `…\v3\migration\<time>\source-copy.sqlite3` (verified copy of each 2.x catalogue) |
 | Tag-write backups | `…\accounts\<id>\backups\` (verified copies of each file before a tag write) |
 | Holding area (removed files) | `…\Removed files\<batch>\` |
 | 2.x imports | `…\migration\<time>\source-copy.sqlite3`, `migrations.json` |
-| Log | `%LOCALAPPDATA%\com.deejaykyle.djassistant.next\logs\dj-assistant-next.log` |
-| API keys | Windows Credential Manager, entries ending in `DJ Assistant Next` |
+| Log | `%LOCALAPPDATA%\com.deejaykyle.djassistant\logs\dj-assistant.log` |
+| API keys | Windows Credential Manager, entries ending in `.DJ Assistant` (shared with 1.x and 2.x) |
 
 ## Back up
 
-Close the app and copy the `com.deejaykyle.djassistant.next` folder. That is the
+Close the app and copy the `com.deejaykyle.djassistant\v3` folder. That is the
 whole catalogue (crates, edits, analysis) plus file backups. Music files and
 Serato data are yours and are only changed when you approve a change in Files.
 

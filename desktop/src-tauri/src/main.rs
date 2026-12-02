@@ -36,7 +36,9 @@ impl State {
 struct CredentialStore;
 impl CredentialStore {
     fn entry(service: &str) -> Result<keyring::Entry, String> {
-        keyring::Entry::new("DJ Assistant Next", service).map_err(|e| e.to_string())
+        // The same Credential Manager entries as DJ Assistant 1.x and 2.x
+        // ("<service>.DJ Assistant"), so saved API keys carry over.
+        keyring::Entry::new("DJ Assistant", service).map_err(|e| e.to_string())
     }
 }
 impl Secrets for CredentialStore {
@@ -71,6 +73,50 @@ async fn api(state: tauri::State<'_, State>, cmd: String, args: Value) -> Result
         st.log(&format!("command {cmd} failed: {e}"));
         e.to_string()
     })
+}
+
+/// App updates: the same signed `latest.json` channel and signing key as
+/// DJ Assistant 1.x and 2.x. Only checked when the DJ asks (Settings → About);
+/// the request carries nothing but the app version.
+#[tauri::command]
+async fn update_check(app: tauri::AppHandle) -> Result<Value, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let up = app.updater().map_err(|e| e.to_string())?;
+    match up.check().await.map_err(|e| e.to_string())? {
+        Some(u) => Ok(
+            serde_json::json!({"available": true, "version": u.version, "current": u.current_version, "notes": u.body}),
+        ),
+        None => Ok(
+            serde_json::json!({"available": false, "current": app.package_info().version.to_string()}),
+        ),
+    }
+}
+
+/// Download the update, check its signature, and run its installer (which
+/// closes this app, updates in place and keeps the DJ's data).
+#[tauri::command]
+async fn update_install(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, State>,
+) -> Result<(), String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let up = app.updater().map_err(|e| e.to_string())?;
+    let Some(u) = up.check().await.map_err(|e| e.to_string())? else {
+        return Err("no update is available".into());
+    };
+    if let Some(a) = state.session.app() {
+        if a.busy() {
+            return Err(
+                "a scan, analysis or copy is still running; let it finish or cancel it first"
+                    .into(),
+            );
+        }
+    }
+    state.log(&format!("installing update {}", u.version));
+    u.download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|e| e.to_string())?;
+    app.restart();
 }
 
 /// Reveal a catalogued file in Explorer (read-only action).
@@ -126,14 +172,20 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
-            let data_dir = app.path().app_data_dir().expect("app data dir");
+            // %APPDATA%\com.deejaykyle.djassistant is DJ Assistant 2.x's data
+            // folder (same app identity: this version updates 2.x in place).
+            // This version keeps its own catalogues in a "v3" folder inside it
+            // and only ever reads the 2.x files, so 2.x data stays intact.
+            let app_dir = app.path().app_data_dir().expect("app data dir");
+            let data_dir = app_dir.join("v3");
             std::fs::create_dir_all(&data_dir)?;
             let log_dir = app.path().app_log_dir().ok();
             let log_path = log_dir.and_then(|d| {
                 std::fs::create_dir_all(&d)
                     .ok()
-                    .map(|_| d.join("dj-assistant-next.log"))
+                    .map(|_| d.join("dj-assistant.log"))
             });
             // Local accounts, each with its own catalogue; no sign-in.
             let session = Session::open(
@@ -147,6 +199,9 @@ fn main() {
                     data_dir.display()
                 )
             })?;
+            // Updating from 2.x: the first start brings every 2.x account over
+            // (verified copies, settings kept) and opens the one last used.
+            let takeover = dj_core::migrate2x::take_over(&session, &app_dir);
             // The analysis worker: bundled next to the app (PyInstaller build in
             // resources/worker), or Python + the source tree when DJ_WORKER_SRC is
             // set (development). Without it the app works and says what is off.
@@ -166,6 +221,15 @@ fn main() {
                 log_lock: Mutex::new(()),
             };
             state.log(&format!("started v{}", dj_core::api::APP_VERSION));
+            match takeover {
+                Ok(Some(r)) => state.log(&format!(
+                    "took over the 2.x library: ok={} accounts={}",
+                    r["ok"],
+                    r["accounts"].as_array().map(|a| a.len()).unwrap_or(0)
+                )),
+                Ok(None) => {}
+                Err(e) => state.log(&format!("could not take over the 2.x library: {e}")),
+            }
             app.manage(state);
             // Taskbar: give the window the app icon explicitly (the frameless
             // window otherwise relies on the exe resource alone).
@@ -179,14 +243,12 @@ fn main() {
             {
                 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
                 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-                let show =
-                    MenuItem::with_id(app, "show", "Show DJ Assistant Next", true, None::<&str>)?;
+                let show = MenuItem::with_id(app, "show", "Show DJ Assistant", true, None::<&str>)?;
                 let sep = PredefinedMenuItem::separator(app)?;
-                let quit =
-                    MenuItem::with_id(app, "quit", "Quit DJ Assistant Next", true, None::<&str>)?;
+                let quit = MenuItem::with_id(app, "quit", "Quit DJ Assistant", true, None::<&str>)?;
                 let menu = Menu::with_items(app, &[&show, &sep, &quit])?;
                 let mut tray = TrayIconBuilder::with_id("main-tray")
-                    .tooltip("DJ Assistant Next")
+                    .tooltip("DJ Assistant")
                     .menu(&menu)
                     .show_menu_on_left_click(false)
                     .on_menu_event(|app, event| match event.id.as_ref() {
@@ -265,7 +327,12 @@ fn main() {
                 responder.respond(resp.unwrap_or_else(|_| tauri::http::Response::new(Vec::new())));
             });
         })
-        .invoke_handler(tauri::generate_handler![api, reveal])
+        .invoke_handler(tauri::generate_handler![
+            api,
+            reveal,
+            update_check,
+            update_install
+        ])
         .run(tauri::generate_context!())
         .expect("error while running DJ Assistant");
 }

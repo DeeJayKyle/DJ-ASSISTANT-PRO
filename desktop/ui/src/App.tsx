@@ -3,12 +3,12 @@ import {
   Activity, BadgeCheck, Bot, Copy, Database, Disc3, FileCog, FolderInput, Gauge, HeartPulse, Home, Library, ListMusic,
   Minus, PanelLeftClose, PanelLeftOpen, Radar, Search, Settings as Cog, Square, Waves, X,
 } from "lucide-react";
-import { isDesktop } from "./lib/api";
+import { call, isDesktop } from "./lib/api";
 import { getState as snapshot, go, setPrefs, setState, useStore, type Page } from "./lib/store";
 import { Assistant } from "./components/Assistant";
 import { Palette } from "./components/Palette";
 import { TrackDrawer } from "./components/TrackDrawer";
-import { Btn, Dialog, ErrorState } from "./components/ui";
+import { Btn, Dialog, ErrorState, Notice } from "./components/ui";
 import { HomePage } from "./pages/Home";
 import { LibraryPage } from "./pages/Library";
 import { CratesPage } from "./pages/Crates";
@@ -79,7 +79,7 @@ function TitleBar() {
       <div className="brand" data-tauri-drag-region>
         <span className="logo" aria-hidden />
         <span>DJ Assistant</span>
-        <span className="badge-preview" title="Rebuild preview. Your 2.x app is unchanged.">Next · preview</span>
+        <span className="badge-preview" title="Version 3 alpha">3.0 alpha</span>
       </div>
       <button className="search-launch" onClick={() => setState({ palette: true })} aria-label="Search tracks and commands (Ctrl+K)">
         <Search size={14} /> <span className="grow" style={{ textAlign: "left" }}>Search tracks, crates, commands…</span> <kbd>Ctrl K</kbd>
@@ -260,6 +260,7 @@ export default function App() {
       <TitleBar />
       <Nav />
       <main className="main" id="main">
+        <UpgradeNote />
         {backendError ? <ErrorState error={`The app's engine could not be reached: ${backendError}`} retry={() => location.reload()} /> : <PageView />}
         {drawer != null ? <TrackDrawer id={drawer} onClose={() => setState({ drawer: null })} /> : null}
       </main>
@@ -268,6 +269,27 @@ export default function App() {
       <Toasts />
       {palette ? <Palette onClose={() => setState({ palette: false })} /> : null}
       {help ? <Shortcuts onClose={() => setHelp(false)} /> : null}
+    </div>
+  );
+}
+
+interface UpgradeReport { ok: boolean; seen: boolean; accounts: { name: string; tracks?: number; crates?: number; verified?: boolean; error?: string }[] }
+
+/** Shown once after updating from 2.x: what came over, and that 2.x data was kept. */
+function UpgradeNote() {
+  const [r, setR] = useState<UpgradeReport | null>(null);
+  useEffect(() => { call<UpgradeReport | null>("upgrade_report").then((x) => setR(x && !x.seen ? x : null), () => undefined); }, []);
+  if (!r) return null;
+  const done = r.accounts.filter((a) => !a.error);
+  const failed = r.accounts.filter((a) => a.error);
+  return (
+    <div style={{ padding: "12px 16px 0" }}>
+      <Notice kind={r.ok ? "info" : "warn"} title="Updated from DJ Assistant 2.x">
+        {done.map((a) => `${a.name}: ${(a.tracks ?? 0).toLocaleString()} tracks, ${(a.crates ?? 0).toLocaleString()} crates${a.verified ? "" : " (some counts differ)"}`).join(" · ")}.
+        {failed.length ? ` Not brought over: ${failed.map((a) => `${a.name} (${a.error})`).join("; ")}. You can try again from Import from 2.x.` : ""}
+        {" "}Your ratings, notes, crates, analysis and settings came with them. The 2.x files were only read and are kept as they were.
+        <div style={{ marginTop: 6 }}><Btn small onClick={() => call("upgrade_report_seen").then(() => setR(null), () => setR(null))}>Got it</Btn></div>
+      </Notice>
     </div>
   );
 }

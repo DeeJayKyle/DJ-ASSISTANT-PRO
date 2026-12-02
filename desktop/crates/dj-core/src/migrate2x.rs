@@ -217,10 +217,29 @@ pub fn dry_run(session: &Session, source: &Path) -> Result<Value> {
 /// Import a 2.x catalogue into a new account. `expected_hash` must match the
 /// dry run (the source must not have changed since it was reviewed).
 pub fn import(session: &Session, source: &Path, name: &str, expected_hash: &str, again: bool) -> Result<Value> {
+    import_as(session, source, None, name, Some((expected_hash, again)), false)
+}
+
+/// The import itself. `check` is the dry run's hash and the "again" choice
+/// (None when taking over 2.x, where nothing was reviewed and nothing exists
+/// yet). `keep_settings` keeps every 2.x setting as it was (an update), instead
+/// of the safety defaults used when importing next to existing accounts.
+fn import_as(
+    session: &Session,
+    source: &Path,
+    want_id: Option<&str>,
+    name: &str,
+    check: Option<(&str, bool)>,
+    keep_settings: bool,
+) -> Result<Value> {
+    let (expected_hash, again) = match check {
+        Some((h, a)) => (Some(h), a),
+        None => (None, false),
+    };
     let started = now_ms();
     let dir = staging_dir(session);
     let (copy, hash) = stage(source, &dir)?;
-    if hash != expected_hash {
+    if expected_hash.is_some_and(|h| h != hash) {
         let _ = std::fs::remove_dir_all(&dir);
         return invalid("the 2.x catalogue changed since the dry run. Run the dry run again and review it.");
     }
@@ -241,13 +260,15 @@ pub fn import(session: &Session, source: &Path, name: &str, expected_hash: &str,
         let c = Connection::open(&copy)?;
         c.pragma_update(None, "journal_mode", "DELETE")?;
     }
-    let acct = session.create_from_file(name, &copy)?;
+    let acct = session.create_from_file_as(want_id, name, &copy)?;
     let app = session.app().ok_or_else(|| Error::Invalid("the new account didn't open".into()))?;
     let after = {
         let conn = app.conn_for_migration();
-        // Safety defaults (see the report): file changes, online services, AI off.
-        conn.execute("UPDATE settings SET value='0' WHERE key='allow_file_changes' OR key='sync_to_files' OR (key LIKE 'svc\\_%' ESCAPE '\\')", [])?;
-        conn.execute("UPDATE settings SET value='off' WHERE key='ai_provider'", [])?;
+        if !keep_settings {
+            // Safety defaults (see the report): file changes, online services, AI off.
+            conn.execute("UPDATE settings SET value='0' WHERE key='allow_file_changes' OR key='sync_to_files' OR (key LIKE 'svc\\_%' ESCAPE '\\')", [])?;
+            conn.execute("UPDATE settings SET value='off' WHERE key='ai_provider'", [])?;
+        }
         let after = counts(&conn)?;
         conn.execute(
             "INSERT INTO migration_runs(source_path, source_hash, backup_path, started_at, finished_at, status, report_json) VALUES (?1,?2,?3,?4,?5,'done',?6)",
@@ -275,6 +296,89 @@ pub fn import(session: &Session, source: &Path, name: &str, expected_hash: &str,
         "backup_of_source": copy.to_string_lossy(), "report": report,
         "rollback": "To undo, remove this account in Settings → Accounts. Your 2.x data was never changed.",
     }))
+}
+
+/// File (in the app's data folder) recording the automatic takeover of a 2.x
+/// library, so it runs once and the app can say what happened.
+pub const UPGRADE_MARKER: &str = "upgraded-from-2x.json";
+
+/// Updating from 2.x: on the first start with no accounts, every 2.x account
+/// in `old_dir` becomes an account here with the same name, settings, crates,
+/// analysis and edits, and the account last used in 2.x opens. Each catalogue
+/// is copied (hash-checked), verified row by row, and the 2.x files are only
+/// read, so 2.x data stays as it was. Runs at most once; returns the report
+/// (also written to [`UPGRADE_MARKER`]), or None when there was nothing to do.
+pub fn take_over(session: &Session, old_dir: &Path) -> Result<Option<Value>> {
+    let marker = session.base().join(UPGRADE_MARKER);
+    if marker.exists() || !session.accounts().is_empty() {
+        return Ok(None);
+    }
+    let found = find(old_dir)?;
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let last_2x: Option<String> = std::fs::read_to_string(old_dir.join("accounts.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("last").and_then(Value::as_str).map(str::to_string));
+    let mut results = vec![];
+    let mut open_id: Option<String> = None;
+    for c in &found {
+        let id2 = c["id"].as_str().unwrap_or_default().to_string();
+        let name = c["name"].as_str().unwrap_or("My library").to_string();
+        let path = PathBuf::from(c["path"].as_str().unwrap_or_default());
+        match import_as(session, &path, Some(&id2), &name, None, true) {
+            Ok(r) => {
+                let new_id = r["account"]["id"].as_str().unwrap_or_default().to_string();
+                if last_2x.as_deref() == Some(id2.as_str()) || open_id.is_none() {
+                    open_id = Some(new_id.clone());
+                }
+                results.push(json!({
+                    "name": name, "account_id": new_id, "verified": r["verified"],
+                    "mismatches": r["mismatches"], "tracks": r["counts_after"]["tracks"],
+                    "crates": r["counts_after"]["crates"],
+                }));
+            }
+            Err(e) => results.push(json!({"name": name, "error": e.to_string(), "source": path.to_string_lossy()})),
+        }
+    }
+    if let Some(id) = &open_id {
+        session.switch(id)?;
+    }
+    let ok = results.iter().all(|r| r.get("error").is_none() && r["verified"] == json!(true));
+    let report = json!({
+        "at": now_ms(), "from": old_dir.to_string_lossy(), "ok": ok, "accounts": results, "seen": false,
+        "note": "Your DJ Assistant 2.x library was brought into this version. The 2.x files were only read and are kept as they were.",
+    });
+    // Recorded once something came over; if nothing could be brought over
+    // (2.x still writing, say), it is tried again on the next start.
+    if open_id.is_some() {
+        let tmp = marker.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&report)?)?;
+        std::fs::rename(&tmp, &marker)?;
+    }
+    Ok(Some(report))
+}
+
+/// The takeover report, if there was one.
+pub fn upgrade_report(session: &Session) -> Value {
+    std::fs::read_to_string(session.base().join(UPGRADE_MARKER))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// Mark the takeover report as seen (the app stops showing it).
+pub fn upgrade_report_seen(session: &Session) -> Result<Value> {
+    let p = session.base().join(UPGRADE_MARKER);
+    let mut r = upgrade_report(session);
+    if r.is_object() {
+        r["seen"] = json!(true);
+        let tmp = p.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&r)?)?;
+        std::fs::rename(&tmp, &p)?;
+    }
+    Ok(r)
 }
 
 pub fn history(session: &Session) -> Vec<Value> {
@@ -363,6 +467,58 @@ mod tests {
         assert_eq!(hash_set(&src).unwrap(), src_hash);
         // after rollback it can be imported again
         assert!(import(&s, &src, "From 2.x", dry["source_hash"].as_str().unwrap(), false).is_ok());
+    }
+
+    #[test]
+    fn updating_from_2x_takes_over_every_account_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = tmp.path().join("com.deejaykyle.djassistant");
+        std::fs::create_dir_all(old.join("accounts").join("a1b2c3")).unwrap();
+        let main_src = old_catalogue(&old);
+        let second = old_catalogue(&old.join("accounts").join("a1b2c3"));
+        std::fs::write(
+            old.join("accounts.json"),
+            r#"{"accounts":[{"id":"main","name":"Herb's main"},{"id":"a1b2c3","name":"Weddings"}],"last":"a1b2c3"}"#,
+        )
+        .unwrap();
+        let (h1, h2) = (hash_set(&main_src).unwrap(), hash_set(&second).unwrap());
+
+        let s = Session::open(&old.join("v3"), Arc::new(NoOnline), Arc::new(MemorySecrets::default())).unwrap();
+        let r = take_over(&s, &old).unwrap().expect("takes over");
+        assert_eq!(r["ok"], true, "{r}");
+        let names: Vec<String> = s.accounts().iter().map(|a| a.name.clone()).collect();
+        assert_eq!(names, ["Herb's main", "Weddings"]);
+        // same ids as 2.x; the account last used in 2.x is open
+        assert_eq!(s.current_id().as_deref(), Some("a1b2c3"));
+        assert!(s.catalogue_path("main").starts_with(old.join("v3")));
+        // an update keeps settings exactly as they were
+        let st = s.dispatch("get_settings", json!({})).unwrap();
+        assert_eq!(st["allow_file_changes"], true);
+        assert_eq!(st["theme"], "light");
+        let crates = s.dispatch("list_crates", json!({})).unwrap();
+        assert_eq!(crates[0]["name"], "Warm up");
+        // 2.x files only read
+        assert_eq!(hash_set(&main_src).unwrap(), h1);
+        assert_eq!(hash_set(&second).unwrap(), h2);
+        // reported once, then marked seen; never runs twice
+        assert_eq!(upgrade_report(&s)["seen"], false);
+        upgrade_report_seen(&s).unwrap();
+        assert_eq!(upgrade_report(&s)["seen"], true);
+        drop(s);
+        let s = Session::open(&old.join("v3"), Arc::new(NoOnline), Arc::new(MemorySecrets::default())).unwrap();
+        assert!(take_over(&s, &old).unwrap().is_none());
+        assert_eq!(s.accounts().len(), 2);
+        assert_eq!(s.current_id().as_deref(), Some("a1b2c3"));
+    }
+
+    #[test]
+    fn a_fresh_install_has_nothing_to_take_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Session::open(&tmp.path().join("v3"), Arc::new(NoOnline), Arc::new(MemorySecrets::default())).unwrap();
+        assert!(take_over(&s, &tmp.path().join("missing")).unwrap().is_none());
+        assert!(take_over(&s, tmp.path()).unwrap().is_none()); // no catalogue there
+        assert!(s.accounts().is_empty());
+        assert_eq!(upgrade_report(&s), Value::Null);
     }
 
     #[test]

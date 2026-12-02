@@ -1,5 +1,6 @@
-# Publishes a DJ Assistant Next release from a finished, green "Desktop Next"
-# CI run. Run by hand only (Actions → Desktop Next release → Run workflow),
+# Publishes a DJ Assistant 3.x release from a finished, green "Desktop Next"
+# CI run, signed for auto-update with the same key as 2.x: once published as
+# the latest release, DJ Assistant 2.x installs offer it as an update. Run by hand only (Actions → Desktop Next release → Run workflow),
 # after the owner has approved the release. The tag points at the exact commit
 # the installer was built from.
 name: Desktop Next release
@@ -34,6 +35,35 @@ jobs:
         with: { name: dj-assistant-next-windows-unsigned, path: dist, run-id: "${{ inputs.run_id }}", github-token: "${{ github.token }}" }
       - uses: actions/download-artifact@v4
         with: { name: bundled-third-party-source, path: dist, run-id: "${{ inputs.run_id }}", github-token: "${{ github.token }}" }
+      - name: Sign for auto-update and write latest.json (same key as 2.x)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAG: "${{ inputs.tag }}"
+        run: |
+          set -euo pipefail
+          [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] || { echo "TAURI_SIGNING_PRIVATE_KEY is not set"; exit 1; }
+          export TAURI_SIGNING_PRIVATE_KEY="$(printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" | tr -d '[:space:]')"
+          export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(printf '%s' "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" | tr -d '\r\n')"
+          cd dist
+          # GitHub turns spaces in asset names into dots; give the installer the 2.x-style name.
+          src=$(ls *-setup.exe | head -1)
+          exe="DJ-Assistant_${TAG#v}_x64-setup.exe"
+          [ "$src" = "$exe" ] || mv "$src" "$exe"
+          npx --yes @tauri-apps/cli@2.12.4 signer sign "$exe"
+          python3 - "$exe" "$TAG" "$GITHUB_REPOSITORY" <<'PY'
+          import json, sys, datetime, pathlib
+          exe, tag, repo = sys.argv[1:4]
+          notes = pathlib.Path(f"../desktop/docs/release-notes/{tag}.md").read_text()
+          m = {"version": tag[1:], "notes": notes, "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+               "platforms": {"windows-x86_64": {"signature": pathlib.Path(exe + ".sig").read_text().strip(),
+                                                 "url": f"https://github.com/{repo}/releases/download/{tag}/{exe}"}}}
+          pathlib.Path("latest.json").write_text(json.dumps(m, indent=2))
+          PY
+      - name: Verify the signature with the public key built into 2.x and this app
+        run: |
+          pip install -q cryptography
+          python3 desktop/scripts/verify_update.py dist/latest.json dist/DJ-Assistant_*_x64-setup.exe desktop/src-tauri/tauri.conf.json
       - name: Publish
         env:
           GH_TOKEN: "${{ github.token }}"
@@ -45,8 +75,24 @@ jobs:
           notes="desktop/docs/release-notes/$TAG.md"
           [ -f "$notes" ] || { echo "missing $notes"; exit 1; }
           ls -la dist
-          ls dist/*.exe dist/ffmpeg-source-*.tar.gz dist/mutagen-*.tar.gz >/dev/null
-          (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          flags=(--title "DJ Assistant Next ${TAG#v}" --notes-file "$notes" --target "$SHA")
+          ls dist/*.exe dist/latest.json dist/ffmpeg-source-*.tar.gz dist/mutagen-*.tar.gz >/dev/null
+          (cd dist && sha256sum $(ls | grep -v SHA256SUMS) > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          flags=(--title "DJ Assistant ${TAG#v}" --notes-file "$notes" --target "$SHA")
           if [ "$PRE" = "true" ]; then flags+=(--prerelease); else flags+=(--latest); fi
           gh release create "$TAG" "${flags[@]}" dist/*
+      - name: Publish to the public update repo (where 2.x also looks)
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          TAG: "${{ inputs.tag }}"
+          PRE: "${{ inputs.prerelease }}"
+          PUBLIC_REPO: DeeJayKyle/dj-assistant-releases
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then echo "::notice::RELEASES_TOKEN not set - skipping the public update repo."; exit 0; fi
+          flags=(--title "DJ Assistant ${TAG#v}" --notes-file "desktop/docs/release-notes/$TAG.md")
+          if [ "$PRE" = "true" ]; then flags+=(--prerelease); else flags+=(--latest); fi
+          if gh release view "$TAG" --repo "$PUBLIC_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo "$PUBLIC_REPO" --clobber
+          else
+            gh release create "$TAG" "${flags[@]}" dist/* --repo "$PUBLIC_REPO"
+          fi

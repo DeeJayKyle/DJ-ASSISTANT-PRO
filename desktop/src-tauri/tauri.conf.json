@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "DJ Assistant Next",
-  "version": "3.0.0-alpha.1",
-  "identifier": "com.deejaykyle.djassistant.next",
+  "productName": "DJ Assistant",
+  "version": "3.0.0-alpha.2",
+  "identifier": "com.deejaykyle.djassistant",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:5173",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "DJ Assistant Next",
+        "title": "DJ Assistant",
         "width": 1440,
         "height": 900,
         "minWidth": 960,
@@ -41,8 +41,8 @@
     "publisher": "DeeJayKyle",
     "copyright": "Copyright (c) 2026 DeeJayKyle. MIT licence.",
     "category": "Music",
-    "shortDescription": "Local-first DJ library assistant (rebuild preview)",
-    "longDescription": "DJ Assistant Next is the rebuilt DJ Assistant: library, crates, analysis, suggestions, duplicates and Serato import. Reads your music without changing it; every file change is opt-in, previewed and undoable. Installs side by side with DJ Assistant 2.x.",
+    "shortDescription": "Local-first DJ library assistant",
+    "longDescription": "DJ Assistant: library, crates, analysis, suggestions, duplicates and Serato import. Reads your music without changing it; every file change is opt-in, previewed and undoable. Updates DJ Assistant 2.x in place and keeps your library.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -53,7 +53,8 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser",
-        "displayLanguageSelector": false
+        "displayLanguageSelector": false,
+        "installerHooks": "installer-hooks.nsh"
       },
       "webviewInstallMode": {
         "type": "downloadBootstrapper",
@@ -65,6 +66,19 @@
       "resources/worker/": "worker/",
       "resources/ffmpeg/": "ffmpeg/",
       "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
+    }
+  },
+  "mainBinaryName": "dj_assistant",
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDI3Qjc4RDg3ODk1Q0REMjMKUldRajNWeUpoNDIzSnlBNW5HZHRqa05jUlN5QWU3R2ZlUFY0MEFYYlg4OTA1bzl0Y2Z4MGFVOTAK",
+      "endpoints": [
+        "https://github.com/DeeJayKyle/DJ-ASSISTANT-PRO/releases/latest/download/latest.json",
+        "https://github.com/DeeJayKyle/dj-assistant-releases/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

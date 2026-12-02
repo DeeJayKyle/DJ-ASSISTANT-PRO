@@ -3,7 +3,7 @@
 // Keys go to Windows Credential Manager, never into the catalogue or logs.
 import { useState } from "react";
 import { Cpu, Globe, KeyRound, Palette, Shield, Sparkles, Users } from "lucide-react";
-import { api } from "../lib/api";
+import { api, checkForUpdate, installUpdate, isDesktop, type UpdateInfo } from "../lib/api";
 import { ACCENTS, type UiPrefs } from "../lib/prefs";
 import { bump, fail, refreshCore, refreshWorker, setPrefs, toast, useStore, boot } from "../lib/store";
 import type { Service } from "../lib/types";
@@ -195,12 +195,23 @@ function Accounts() {
 
 function About() {
   const info = useAsync(() => api.appInfo(), []);
+  const [upd, setUpd] = useState<UpdateInfo | null>(null);
+  const [busy, setBusy] = useState<"check" | "install" | null>(null);
+  const check = () => { setBusy("check"); checkForUpdate().then(setUpd, fail).finally(() => setBusy(null)); };
+  const install = () => { setBusy("install"); installUpdate().catch((e) => { fail(e); setBusy(null); }); };
   return (
     <section className="card">
       <dl className="kv">
         <dt>Version</dt><dd>{info.data?.version ?? "…"}</dd>
         <dt>Catalogue</dt><dd className="mono" style={{ fontSize: 12 }}>{info.data?.db_path}</dd>
-        <dt>Updates</dt><dd>This build doesn't update itself. New versions are installed by hand after you choose to.</dd>
+        <dt>Updates</dt><dd>
+          <div>Checked only when you ask. Updates are signed with the same key as DJ Assistant 2.x, and installing one keeps your library and settings.</div>
+          {isDesktop() ? <div className="row" style={{ gap: 8, marginTop: 6 }}>
+            <Btn small busy={busy === "check"} onClick={check}>Check for updates</Btn>
+            {upd ? (upd.available ? <><span>Version {upd.version} is available.</span><Btn small variant="primary" busy={busy === "install"} onClick={install}>Install and restart</Btn></> : <span className="faint">You have the latest version.</span>) : null}
+          </div> : null}
+          {upd?.available && upd.notes ? <p className="faint" style={{ fontSize: 12.5, whiteSpace: "pre-wrap" }}>{upd.notes.slice(0, 1200)}</p> : null}
+        </dd>
         <dt>Licences</dt><dd>See THIRD_PARTY_NOTICES in the install folder.</dd>
       </dl>
     </section>
