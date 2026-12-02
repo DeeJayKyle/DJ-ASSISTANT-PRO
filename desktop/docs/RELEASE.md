@@ -39,3 +39,11 @@ at start-up and passes it to the worker. CI also uploads the artifact
 `bundled-third-party-source` (the FFmpeg source at the build's commit and the
 Mutagen source): **attach both files to every GitHub release** that carries the
 installer.
+
+## Publishing
+
+After the owner approves a release: write `docs/release-notes/<tag>.md`, make
+sure the latest **Desktop Next** CI run is green, then run the **Desktop Next
+release** workflow by hand with that run's id and the tag. It checks the run,
+attaches the installer, the FFmpeg and Mutagen sources and `SHA256SUMS.txt`,
+and tags the exact commit the installer was built from.
