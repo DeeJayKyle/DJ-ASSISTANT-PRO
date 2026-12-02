@@ -512,6 +512,8 @@ pub fn apply(conn: &Connection, data_dir: &Path, plan: &[Op]) -> Result<Applied>
             ));
             continue;
         }
+        let jid = crate::journal::begin(conn, &batch, &o.op, o.track_id, &o.from, Some(&to.to_string_lossy()), None)?;
+        crate::journal::mark(conn, jid, "started", None, None)?;
         let r = if o.op == "folder_rename" {
             std::fs::rename(&from, &to)
                 .map_err(|e| format!("couldn't rename the folder (is a file in it open?): {e}"))
@@ -549,6 +551,7 @@ pub fn apply(conn: &Connection, data_dir: &Path, plan: &[Op]) -> Result<Applied>
                     "INSERT INTO file_ops(batch, op, track_id, from_path, to_path, status, at) VALUES (?1,?2,?3,?4,?5,'done',?6)",
                     params![batch, o.op, o.track_id, o.from, to_s, now_ms()],
                 )?;
+                crate::journal::mark(conn, jid, "verified", None, None)?;
                 done += 1;
             }
             Err(e) => {
@@ -556,6 +559,7 @@ pub fn apply(conn: &Connection, data_dir: &Path, plan: &[Op]) -> Result<Applied>
                     "INSERT INTO file_ops(batch, op, track_id, from_path, to_path, status, error, at) VALUES (?1,?2,?3,?4,?5,'failed',?6,?7)",
                     params![batch, o.op, o.track_id, o.from, to_s, e, now_ms()],
                 )?;
+                crate::journal::mark(conn, jid, "failed", None, Some(&e))?;
                 skipped.push((o.from.clone(), e));
             }
         }

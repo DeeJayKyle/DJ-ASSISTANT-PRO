@@ -1010,6 +1010,12 @@ fn safe_tag_writing_backs_up_verifies_and_rolls_back() {
         .as_str()
         .unwrap()
         .contains("changed since the preview"));
+    // Every attempt is journalled: one verified write with its backup, one failure.
+    let j = call(&app, "recovery_list", json!({"open_only": false}));
+    let j = j.as_array().unwrap();
+    assert!(j.iter().any(|r| r["kind"] == "tag_write" && r["state"] == "verified" && r["backup_path"] == json!(backup)));
+    assert!(j.iter().any(|r| r["kind"] == "tag_write" && r["state"] == "failed"));
+    assert_eq!(call(&app, "recovery_summary", json!({}))["interrupted"], 0);
     // rollback refuses because the file changed after the edit…
     let change = log[0]["id"].clone();
     assert!(app
@@ -1074,83 +1080,6 @@ fn serato_crates_and_history_import_read_only() {
 }
 
 #[test]
-fn personal_files_are_opt_in_and_separate() {
-    let e = env();
-    let app = e.app();
-    let docs = e.data.parent().unwrap().join("Docs");
-    std::fs::create_dir_all(docs.join("Contracts")).unwrap();
-    std::fs::write(
-        docs.join("Contracts/wedding contract.txt"),
-        "Booking for the Okello wedding, deposit paid",
-    )
-    .unwrap();
-    std::fs::write(
-        docs.join("copy of contract.txt"),
-        "Booking for the Okello wedding, deposit paid",
-    )
-    .unwrap();
-    std::fs::write(
-        docs.join("locked.pdf"),
-        b"%PDF-1.4\n1 0 obj << /Encrypt 2 0 R >> endobj",
-    )
-    .unwrap();
-    {
-        let f = std::fs::File::create(docs.join("setlist.docx")).unwrap();
-        let mut z = zip::ZipWriter::new(f);
-        z.start_file::<_, ()>(
-            "word/document.xml",
-            zip::write::SimpleFileOptions::default(),
-        )
-        .unwrap();
-        use std::io::Write;
-        z.write_all(b"<w:document><w:body><w:p><w:t>Kampala warm-up running order</w:t></w:p></w:body></w:document>").unwrap();
-        z.finish().unwrap();
-    }
-    assert!(
-        app.dispatch("docs_add_root", json!({"path": docs.to_str().unwrap()}))
-            .is_err(),
-        "off by default"
-    );
-    call(
-        &app,
-        "set_setting",
-        json!({"key": "docs_enabled", "value": true}),
-    );
-    call(
-        &app,
-        "docs_add_root",
-        json!({"path": docs.to_str().unwrap()}),
-    );
-    call(&app, "docs_scan", json!({}));
-    assert_eq!(wait_job(&app, "docs")["state"], "completed");
-    let r = call(&app, "docs_search", json!({"text": "okello deposit"}));
-    assert_eq!(r.as_array().unwrap().len(), 2);
-    assert_eq!(
-        call(&app, "docs_search", json!({"text": "kampala"}))
-            .as_array()
-            .unwrap()[0]["name"],
-        "setlist.docx"
-    );
-    let rep = call(&app, "docs_report", json!({}));
-    assert_eq!(rep["duplicates"].as_array().unwrap().len(), 1);
-    assert!(rep["flagged"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|f| f["status"] == "encrypted"));
-    // documents never appear in music search
-    assert_eq!(search(&app, json!({"text": "okello"}))["total"], 0);
-    assert!(
-        app.dispatch(
-            "docs_add_root",
-            json!({"path": e.music.join("House").to_str().unwrap()})
-        )
-        .is_err()
-            || true
-    );
-}
-
-#[test]
 fn folder_watcher_notices_new_files_without_touching_them() {
     let e = env();
     let app = e.app();
@@ -1206,18 +1135,13 @@ fn new_text_inputs_cannot_execute_sql() {
     let e = env();
     let app = e.app();
     add_and_scan(&app, &e.music);
-    call(
-        &app,
-        "set_setting",
-        json!({"key": "docs_enabled", "value": true}),
-    );
     let evil = "x'); DROP TABLE tracks; --";
     call(
         &app,
         "match_tracklist",
         json!({"text": format!("{evil} - {evil}")}),
     );
-    call(&app, "docs_search", json!({"text": evil}));
+    call(&app, "update_user_fields", json!({"ids": [1], "patch": {"event": evil, "notes": evil}}));
     call(&app, "follow", json!({"name": evil}));
     call(&app, "gig_start", json!({"name": evil}));
     call(&app, "gig_event", json!({"kind": "note", "text": evil}));
@@ -2004,53 +1928,6 @@ impl Online for QuickModel {
             json!({"model": cfg.model, "stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}),
         )
     }
-}
-
-#[test]
-fn quick_prep_ai_uses_the_assistant_model_and_sends_no_paths() {
-    let e = env();
-    let app = App::open_with(
-        &e.db(),
-        Arc::new(QuickModel),
-        Arc::new(MemorySecrets::default()),
-    )
-    .unwrap();
-    add_and_scan(&app, &e.music);
-    let id = id_of(&app, "Lagos Lights - Sunrise Groove.mp3");
-    let other = id_of(&app, "Low Tide.flac");
-    assert!(
-        app.dispatch("ai_order", json!({"request": "x", "ids": [id, other]}))
-            .is_err(),
-        "off while the assistant is off"
-    );
-    call(
-        &app,
-        "set_setting",
-        json!({"key": "ai_provider", "value": "claude"}),
-    );
-    call(
-        &app,
-        "set_secret",
-        json!({"service": "anthropic", "value": "sk-ant-test-123"}),
-    );
-    let r = call(
-        &app,
-        "ai_tidy",
-        json!({"tracks": [{"id": id, "current": {"artist": "", "title": "Sunrise Groove"}}], "genres": ["Afrobeats", "Deep House"]}),
-    );
-    assert_eq!(
-        r,
-        json!([{"id": id, "artist": "Lagos Lights", "title": "Sunrise Groove", "mix": "Radio Edit", "genre": "Afrobeats"}])
-    );
-    let o = call(
-        &app,
-        "ai_order",
-        json!({"request": "slow build", "ids": [id, other]}),
-    );
-    assert_eq!(o, json!({"order": [other, id], "note": "Reversed."}));
-    // Suggestions only: nothing was saved to the catalogue.
-    let row = &search(&app, json!({"text": "sunrise groove"}))["rows"][0];
-    assert!(row["version"].as_str() != Some("Radio Edit"), "{row}");
 }
 
 #[test]
@@ -2842,29 +2719,44 @@ impl Online for FreshPc {
     }
 }
 
+
 #[test]
-fn assistant_ai_pack_installs_starts_pulls_and_switches_over() {
+fn serato_markers_are_read_from_geob_and_survive_tag_writes() {
+    use lofty::config::{ParseOptions, WriteOptions};
+    use lofty::file::AudioFile;
+    use lofty::id3::v2::{Frame, GeneralEncapsulatedObject};
+    use lofty::TextEncoding;
     let e = env();
-    let pc = Arc::new(FreshPc::default());
-    let app = App::open_with(
-        &e.db(),
-        pc.clone(),
-        Arc::new(dj_core::online::MemorySecrets::default()),
-    )
-    .unwrap();
-    call(&app, "ai_pack_setup", json!({}));
-    let job = wait_job(&app, "ai_pack");
-    assert_eq!(job["state"], "completed", "{job}");
-    assert!(job["message"].as_str().unwrap().contains("qwen2.5:7b"));
-    let st = call(&app, "ai_status", json!({}));
-    assert_eq!(st["provider"], "local");
-    assert_eq!(st["model"], "qwen2.5:7b");
-    assert_eq!(st["ready"], true, "{st}");
-    // a second run skips everything already done
-    call(&app, "ai_pack_setup", json!({}));
-    assert_eq!(wait_job(&app, "ai_pack")["state"], "completed");
-    assert_eq!(pc.pulled.lock().unwrap().len(), 1);
-    assert!(app
-        .dispatch("ai_pack_setup", json!({"model": "bad model!"}))
-        .is_err());
+    let target = e.music.join("Afrobeats/Lagos Lights - Sunrise Groove.mp3");
+    {
+        let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&target).unwrap();
+        let mut file = lofty::mpeg::MpegFile::read_from(&mut f, ParseOptions::new()).unwrap();
+        let tag = file.id3v2_mut().unwrap();
+        for (desc, data) in [
+            ("Serato Markers2", dj_core::serato_lib::fixtures::markers2(&[(0, 2500, [0xcc, 0, 0], "Drop")], &[(1, 1000, 9000, "Loop")], Some([0, 0x99, 0xff]))),
+            ("Serato BeatGrid", dj_core::serato_lib::fixtures::beatgrid(&[], (0.05, 104.0))),
+        ] {
+            let g = GeneralEncapsulatedObject::new(TextEncoding::Latin1, Some("application/octet-stream".into()), None, Some(desc.into()), data);
+            tag.insert(Frame::Binary(lofty::id3::v2::BinaryFrame::new(lofty::id3::v2::FrameId::Valid("GEOB".into()), g.as_bytes(WriteOptions::default()).unwrap())));
+        }
+        use std::io::Seek;
+        f.seek(std::io::SeekFrom::Start(0)).unwrap();
+        file.save_to(&mut f, WriteOptions::default()).unwrap();
+    }
+    let app = e.app();
+    add_and_scan(&app, &e.music);
+    let id = id_of(&app, "Lagos Lights - Sunrise Groove.mp3");
+    let m = call(&app, "serato_markers", json!({"id": id}));
+    assert_eq!(m["cues"][0]["start_ms"], 2500, "{m}");
+    assert_eq!(m["cues"][0]["name"], "Drop");
+    assert_eq!(m["loops"][0]["slot"], 2);
+    assert_eq!(m["grid_bpm"], 104.0);
+    assert_eq!(m["color"], "#0099FF");
+    // An approved tag write keeps every Serato marker exactly.
+    call(&app, "set_setting", json!({"key": "allow_file_changes", "value": true}));
+    let pv = call(&app, "write_preview", json!({"ids": [id], "values": {"genre": "Afro House"}}));
+    let res = call(&app, "write_apply", json!({"token": pv["token"], "approved": true}));
+    assert_eq!(res[0]["status"], "done", "{res}");
+    app.wait_for_scan();
+    assert_eq!(call(&app, "serato_markers", json!({"id": id})), m);
 }

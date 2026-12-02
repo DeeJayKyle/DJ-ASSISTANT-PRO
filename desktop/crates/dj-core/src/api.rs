@@ -87,6 +87,7 @@ impl App {
         secrets: Arc<dyn crate::online::Secrets>,
     ) -> Result<Self> {
         let conn = db::open(db_path)?;
+        db::mark_interrupted(&conn)?;
         let app = App {
             db_path: db_path.to_path_buf(),
             conn: Mutex::new(conn),

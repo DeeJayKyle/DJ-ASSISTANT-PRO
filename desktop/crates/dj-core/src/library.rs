@@ -400,7 +400,7 @@ pub fn track_detail(conn: &Connection, id: i64) -> Result<TrackDetail> {
     )?;
     let mine = conn
         .query_row(
-            "SELECT genre, year, bpm, musical_key, energy, rating, mood, color, notes, version_label, clean_explicit, updated_at, title, artist, album, original_year, record_label FROM track_user WHERE track_id=?1",
+            "SELECT genre, year, bpm, musical_key, energy, rating, mood, color, notes, version_label, clean_explicit, updated_at, title, artist, album, original_year, record_label, event FROM track_user WHERE track_id=?1",
             params![id],
             |r| {
                 Ok(serde_json::json!({
@@ -409,7 +409,7 @@ pub fn track_detail(conn: &Connection, id: i64) -> Result<TrackDetail> {
                     "mood": r.get::<_, Option<String>>(6)?, "color": r.get::<_, Option<String>>(7)?, "notes": r.get::<_, Option<String>>(8)?,
                     "version_label": r.get::<_, Option<String>>(9)?, "clean_explicit": r.get::<_, Option<String>>(10)?, "updated_at": r.get::<_, i64>(11)?,
                     "title": r.get::<_, Option<String>>(12)?, "artist": r.get::<_, Option<String>>(13)?, "album": r.get::<_, Option<String>>(14)?,
-                    "original_year": r.get::<_, Option<i64>>(15)?, "record_label": r.get::<_, Option<String>>(16)?,
+                    "original_year": r.get::<_, Option<i64>>(15)?, "record_label": r.get::<_, Option<String>>(16)?, "event": r.get::<_, Option<String>>(17)?,
                 }))
             },
         )
@@ -472,6 +472,8 @@ pub struct UserFieldsPatch {
     pub original_year: Option<Option<i64>>,
     #[serde(default, with = "patch")]
     pub record_label: Option<Option<String>>,
+    #[serde(default, with = "patch")]
+    pub event: Option<Option<String>>,
 }
 
 mod patch {
@@ -563,6 +565,7 @@ pub fn update_user_fields(conn: &Connection, ids: &[i64], p: &UserFieldsPatch) -
         .map(|v| norm_text(v, 200))
         .transpose()?;
 
+    let event = p.event.as_ref().map(|v| norm_text(v, 100)).transpose()?;
     let tx = conn.unchecked_transaction()?;
     let now = now_ms();
     let mut n = 0;
@@ -601,6 +604,7 @@ pub fn update_user_fields(conn: &Connection, ids: &[i64], p: &UserFieldsPatch) -
         set!("album", &album);
         set!("original_year", &p.original_year);
         set!("record_label", &rlabel);
+        set!("event", &event);
     }
     tx.commit()?;
     Ok(n)
@@ -660,6 +664,7 @@ pub fn facet(conn: &Connection, field: &str, limit: i64) -> Result<Vec<(String, 
         "format" => "t.format",
         "key" => "keynorm(COALESCE(u.musical_key, t.key_tag, a.camelot))",
         "mood" => "u.mood",
+        "event" => "u.event",
         "label" => "COALESCE(u.record_label, t.label)",
         "decade" => "CAST((COALESCE(u.year, t.year)/10)*10 AS TEXT)",
         "version" => "COALESCE(u.version_label, t.version_hint)",

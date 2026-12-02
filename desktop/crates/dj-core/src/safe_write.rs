@@ -599,17 +599,21 @@ pub fn apply(conn: &Connection, data_dir: &Path, planned: &[PlannedChange]) -> R
         return invalid("Writing to music files is turned off.");
     }
     let mut results = vec![];
+    let batch = format!("tags-{}", now_ms());
     for pc in planned {
         if pc.blocked.is_some() || pc.changes.is_empty() {
             results
                 .push(json!({"track_id": pc.track_id, "status": "skipped", "message": pc.blocked}));
             continue;
         }
-        let res = apply_one(conn, data_dir, pc);
+        // Journal first, so a crash mid-write leaves an honest record.
+        let jid = crate::journal::begin(conn, &batch, "tag_write", Some(pc.track_id), &pc.path, None, Some(&pc.stamp.hash))?;
+        let res = apply_one(conn, data_dir, pc, jid);
         match res {
             Ok(change_id) => results
                 .push(json!({"track_id": pc.track_id, "status": "done", "change_id": change_id})),
             Err(e) => {
+                crate::journal::mark(conn, jid, "failed", None, Some(&e.to_string()))?;
                 conn.execute(
                     "INSERT INTO change_log(track_id, path, action, changes_json, status, error, at) VALUES (?1,?2,'tag_write',?3,'failed',?4,?5)",
                     params![pc.track_id, pc.path, serde_json::to_string(&pc.changes)?, e.to_string(), now_ms()],
@@ -623,7 +627,7 @@ pub fn apply(conn: &Connection, data_dir: &Path, planned: &[PlannedChange]) -> R
     Ok(results)
 }
 
-fn apply_one(conn: &Connection, data_dir: &Path, pc: &PlannedChange) -> Result<i64> {
+fn apply_one(conn: &Connection, data_dir: &Path, pc: &PlannedChange, jid: i64) -> Result<i64> {
     let path = Path::new(&pc.path);
     let kind = pc.format.as_str();
     // 3. unchanged since preview?
@@ -649,6 +653,7 @@ fn apply_one(conn: &Connection, data_dir: &Path, pc: &PlannedChange) -> Result<i
         let _ = std::fs::remove_file(&backup);
         return invalid("Backup could not be verified, nothing was written.");
     }
+    crate::journal::set_backup(conn, jid, &backup.to_string_lossy())?;
     // 5. write to a temporary copy and verify it
     let edited: Vec<&str> = pc.changes.keys().map(|k| k.as_str()).collect();
     let audio_before = audio_hash(path, kind)?;
@@ -687,11 +692,14 @@ fn apply_one(conn: &Connection, data_dir: &Path, pc: &PlannedChange) -> Result<i
         let _ = std::fs::remove_file(&tmp);
         return invalid("The file changed while preparing the update. Nothing was written.");
     }
+    crate::journal::mark(conn, jid, "started", None, None)?;
     if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return invalid(format!("Could not replace the file (is it open in another app, such as Serato?): {e}. Nothing was written."));
     }
+    crate::journal::mark(conn, jid, "committed", None, None)?;
     let after = crate::scanner::hash_file(path, None)?.unwrap_or_default();
+    crate::journal::mark(conn, jid, "verified", Some(&after), None)?;
     conn.execute(
         "INSERT INTO change_log(track_id, path, action, changes_json, backup_path, before_hash, after_hash, status, at) VALUES (?1,?2,'tag_write',?3,?4,?5,?6,'done',?7)",
         params![pc.track_id, pc.path, serde_json::to_string(&pc.changes)?, backup.to_string_lossy(), pc.stamp.hash, after, now_ms()],

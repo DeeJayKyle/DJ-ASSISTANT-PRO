@@ -516,6 +516,26 @@ pub fn open(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+/// Run once when the app opens a catalogue (never from background jobs, which
+/// open their own connections while other work may be in flight): work left
+/// "running" by a previous session was interrupted, and is marked honestly.
+pub fn mark_interrupted(conn: &Connection) -> Result<()> {
+    // Any scan still marked running belongs to a previous session that was
+    // interrupted (crash, power loss). Mark it honestly.
+    conn.execute(
+        "UPDATE scans SET status='interrupted', finished_at=?1, message=COALESCE(message,'App closed or crashed during scan; rows written before the interruption are intact.') WHERE status='running'",
+        params![now_ms()],
+    )?;
+    // File operations that started but never reached a final state were
+    // interrupted. They are marked (never silently retried) so the DJ sees them
+    // in Recovery and can check or undo each one.
+    conn.execute(
+        "UPDATE op_journal SET state='interrupted', updated_at=?1, detail=COALESCE(detail,'') || ' [interrupted: the app closed before this step finished]' WHERE state IN ('planned','started','committed')",
+        params![now_ms()],
+    )?;
+    Ok(())
+}
+
 pub fn open_in_memory() -> Result<Connection> {
     let conn = Connection::open_in_memory()?;
     configure(&conn)?;
@@ -573,19 +593,6 @@ fn migrate(conn: &Connection) -> Result<()> {
             tx.commit()?;
         }
     }
-    // Any scan still marked running belongs to a previous session that was
-    // interrupted (crash, power loss). Mark it honestly.
-    conn.execute(
-        "UPDATE scans SET status='interrupted', finished_at=?1, message=COALESCE(message,'App closed or crashed during scan; rows written before the interruption are intact.') WHERE status='running'",
-        params![now_ms()],
-    )?;
-    // File operations that started but never reached a final state were
-    // interrupted. They are marked (never silently retried) so the DJ sees them
-    // in Recovery and can check or undo each one.
-    conn.execute(
-        "UPDATE op_journal SET state='interrupted', updated_at=?1, detail=COALESCE(detail,'') || ' [interrupted: the app closed before this step finished]' WHERE state IN ('planned','started')",
-        params![now_ms()],
-    )?;
     Ok(())
 }
 

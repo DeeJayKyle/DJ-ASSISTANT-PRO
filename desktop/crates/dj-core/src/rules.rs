@@ -54,7 +54,7 @@ impl Default for RuleSet {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FieldType {
+pub(crate) enum FieldType {
     Text,
     Number,
     Tag,
@@ -72,7 +72,7 @@ pub struct FieldInfo {
 
 /// Field id -> (SQL expression, type). Expressions reference the fixed
 /// aliases t (tracks), u (track_user) and r (library_roots).
-fn field(id: &str, low_kbps: u32) -> Option<(String, FieldType)> {
+pub(crate) fn field(id: &str, low_kbps: u32) -> Option<(String, FieldType)> {
     use FieldType::*;
     let s = |x: &str| x.to_string();
     Some(match id {
@@ -86,6 +86,7 @@ fn field(id: &str, low_kbps: u32) -> Option<(String, FieldType)> {
         "composer" => (s("t.composer"), Text),
         "comment" => (s("t.comment"), Text),
         "mood" => (s("u.mood"), Text),
+        "event" => (s("u.event"), Text),
         "notes" => (s("u.notes"), Text),
         "color" => (s("u.color"), Enum),
         "key" => (s("keynorm(COALESCE(u.musical_key, t.key_tag, a.camelot))"), Text),
@@ -197,6 +198,11 @@ pub const FIELD_LIST: &[FieldInfo] = &[
     FieldInfo {
         id: "mood",
         label: "Mood",
+        kind: "text",
+    },
+    FieldInfo {
+        id: "event",
+        label: "Event",
         kind: "text",
     },
     FieldInfo {

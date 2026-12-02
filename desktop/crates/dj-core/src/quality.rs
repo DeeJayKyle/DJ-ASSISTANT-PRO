@@ -140,3 +140,33 @@ pub fn result_for(conn: &Connection, track_id: i64) -> Result<Value> {
         .optional()?;
     Ok(r.unwrap_or(Value::Null))
 }
+
+/// Tracks whose latest spectrum result reads as a cut-off (or all checked
+/// tracks when `reading` is None), worst first. Stale results are marked.
+pub fn list(conn: &Connection, reading: Option<&str>, limit: i64) -> Result<Value> {
+    let mut st = conn.prepare(
+        "SELECT t.id, t.artist, t.title, t.format, t.bitrate_kbps, t.lossless, w.result_json, \
+         (w.file_size IS t.file_size AND w.file_mtime IS t.file_mtime) \
+         FROM worker_results w JOIN tracks t ON t.id=w.track_id \
+         WHERE w.task='spectrum' AND w.status='ok' AND t.removed_at IS NULL \
+         AND (?1 IS NULL OR json_extract(w.result_json,'$.reading')=?1) \
+         ORDER BY json_extract(w.result_json,'$.cutoff_hz') ASC LIMIT ?2",
+    )?;
+    let rows = st
+        .query_map(params![reading, limit.clamp(1, 5000)], |r| {
+            let res: Option<Value> = r.get::<_, Option<String>>(6)?.and_then(|s| serde_json::from_str(&s).ok());
+            Ok(json!({
+                "track_id": r.get::<_, i64>(0)?, "artist": r.get::<_, Option<String>>(1)?, "title": r.get::<_, Option<String>>(2)?,
+                "format": r.get::<_, Option<String>>(3)?, "bitrate_kbps": r.get::<_, Option<i64>>(4)?, "lossless": r.get::<_, Option<bool>>(5)?,
+                "cutoff_hz": res.as_ref().and_then(|v| v.get("cutoff_hz").cloned()), "reading": res.as_ref().and_then(|v| v.get("reading").cloned()),
+                "confidence": res.as_ref().and_then(|v| v.get("confidence").cloned()), "note": res.as_ref().and_then(|v| v.get("note").cloned()),
+                "current": r.get::<_, bool>(7)?,
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let counts: Vec<(String, i64)> = conn
+        .prepare("SELECT json_extract(result_json,'$.reading'), COUNT(*) FROM worker_results WHERE task='spectrum' AND status='ok' GROUP BY 1")?
+        .query_map([], |r| Ok((r.get::<_, Option<String>>(0)?.unwrap_or_default(), r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(json!({"rows": rows, "counts": counts.into_iter().collect::<std::collections::BTreeMap<_, _>>()}))
+}
