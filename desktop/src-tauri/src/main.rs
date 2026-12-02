@@ -94,12 +94,21 @@ fn worker_command(app: &tauri::App) -> Option<dj_core::worker::WorkerCommand> {
             cwd: None,
         });
     }
-    let dir = app.path().resource_dir().ok()?.join("worker").join("djworker");
-    let exe = dir.join(if cfg!(windows) { "djworker.exe" } else { "djworker" });
+    let res = app.path().resource_dir().ok()?;
+    let dir = res.join("worker").join("djworker");
+    let exe = dir.join(if cfg!(windows) {
+        "djworker.exe"
+    } else {
+        "djworker"
+    });
+    // The worker uses the same bundled FFmpeg as the app's own analysis.
+    let env = dj_core::ffmpeg::path()
+        .map(|f| vec![("DJ_FFMPEG".to_string(), f.to_string_lossy().into_owned())])
+        .unwrap_or_default();
     exe.is_file().then(|| WorkerCommand {
         program: exe.to_string_lossy().into_owned(),
         args: vec![],
-        env: vec![],
+        env,
         cwd: Some(dir),
     })
 }
@@ -141,6 +150,15 @@ fn main() {
             // The analysis worker: bundled next to the app (PyInstaller build in
             // resources/worker), or Python + the source tree when DJ_WORKER_SRC is
             // set (development). Without it the app works and says what is off.
+            if let Ok(res) = app.path().resource_dir() {
+                // LGPL FFmpeg bundled by the installer: decodes Opus and
+                // anything else the built-in decoders can't read.
+                dj_core::ffmpeg::set_bundled(&res.join("ffmpeg").join(if cfg!(windows) {
+                    "ffmpeg.exe"
+                } else {
+                    "ffmpeg"
+                }));
+            }
             session.set_worker(worker_command(app));
             let state = State {
                 session: Arc::new(session),
@@ -161,9 +179,11 @@ fn main() {
             {
                 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
                 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-                let show = MenuItem::with_id(app, "show", "Show DJ Assistant Next", true, None::<&str>)?;
+                let show =
+                    MenuItem::with_id(app, "show", "Show DJ Assistant Next", true, None::<&str>)?;
                 let sep = PredefinedMenuItem::separator(app)?;
-                let quit = MenuItem::with_id(app, "quit", "Quit DJ Assistant Next", true, None::<&str>)?;
+                let quit =
+                    MenuItem::with_id(app, "quit", "Quit DJ Assistant Next", true, None::<&str>)?;
                 let menu = Menu::with_items(app, &[&show, &sep, &quit])?;
                 let mut tray = TrayIconBuilder::with_id("main-tray")
                     .tooltip("DJ Assistant Next")
@@ -238,7 +258,9 @@ fn main() {
                         .header("Content-Type", mime)
                         .header("Cache-Control", "max-age=600")
                         .body(bytes),
-                    None => tauri::http::Response::builder().status(404).body(Vec::new()),
+                    None => tauri::http::Response::builder()
+                        .status(404)
+                        .body(Vec::new()),
                 };
                 responder.respond(resp.unwrap_or_else(|_| tauri::http::Response::new(Vec::new())));
             });

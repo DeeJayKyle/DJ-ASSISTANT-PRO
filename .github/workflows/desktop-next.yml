@@ -1,5 +1,6 @@
 # DJ Assistant Next (the 3.0 rebuild in desktop/). Builds and tests only;
-# never publishes a release. The installer is uploaded as a CI artifact.
+# never publishes a release. The installer (with an LGPL FFmpeg) and the
+# source of its GPL/LGPL parts are uploaded as CI artifacts.
 name: Desktop Next
 
 on:
@@ -69,8 +70,44 @@ jobs:
         with: { node-version: "22", cache: npm, cache-dependency-path: desktop/package-lock.json }
       - name: Python worker deps
         run: pip install -r worker/requirements.txt -r worker/requirements-dev.txt
-      - name: FFmpeg (for worker tests only; not bundled)
-        run: choco install ffmpeg -y --no-progress
+      - name: Fetch LGPL FFmpeg (bundled with the installer, and used by the tests below)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          $ua = @{ "User-Agent" = "dj-assistant-ci" }
+          $rel = Invoke-RestMethod -Headers ($ua + @{ Authorization = "Bearer $env:GH_TOKEN" }) https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest
+          $asset = $rel.assets | Where-Object { $_.name -match '^ffmpeg-n\d+\.\d+-latest-win64-lgpl-\d+\.\d+\.zip$' } | Sort-Object name -Descending | Select-Object -First 1
+          if (-not $asset) { $asset = $rel.assets | Where-Object { $_.name -eq 'ffmpeg-master-latest-win64-lgpl.zip' } | Select-Object -First 1 }
+          if (-not $asset) { throw "no win64 LGPL FFmpeg build found" }
+          Invoke-WebRequest -Headers $ua $asset.browser_download_url -OutFile "$env:RUNNER_TEMP/ffmpeg.zip"
+          $sha = (Get-FileHash "$env:RUNNER_TEMP/ffmpeg.zip" -Algorithm SHA256).Hash
+          Expand-Archive "$env:RUNNER_TEMP/ffmpeg.zip" -DestinationPath "$env:RUNNER_TEMP/ffx"
+          $root = Get-ChildItem "$env:RUNNER_TEMP/ffx" -Directory | Select-Object -First 1
+          $dst = "src-tauri/resources/ffmpeg"
+          Copy-Item "$($root.FullName)/bin/ffmpeg.exe" "$dst/ffmpeg.exe"
+          Copy-Item "$($root.FullName)/LICENSE.txt" "$dst/LICENSE.txt"
+          $ver = & "$dst/ffmpeg.exe" -hide_banner -version
+          $cfg = ($ver | Select-String '^configuration:').Line
+          # Refuse anything that isn't LGPL: no GPL or non-free parts may ship.
+          if ($cfg -match '--enable-gpl' -or $cfg -match '--enable-nonfree') { throw "FFmpeg build is not LGPL: $cfg" }
+          $lic = if ($cfg -match '--enable-version3') { "LGPL-3.0-or-later" } else { "LGPL-2.1-or-later" }
+          $dec = (& "$dst/ffmpeg.exe" -hide_banner -decoders) -join "`n"
+          if ($dec -notmatch '\sopus\s') { throw "FFmpeg build has no Opus decoder" }
+          $first = ($ver | Select-Object -First 1)
+          if ($first -match '-g([0-9a-f]{7,40})') { $commit = $Matches[1] } else { throw "cannot tell the FFmpeg source commit from: $first" }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/src" | Out-Null
+          Invoke-WebRequest -Headers $ua "https://github.com/FFmpeg/FFmpeg/archive/$commit.tar.gz" -OutFile "$env:RUNNER_TEMP/src/ffmpeg-source-$commit.tar.gz"
+          @("FFmpeg bundled with DJ Assistant Next, licensed $lic (see LICENSE.txt).",
+            "Build: $($asset.name) from $($rel.html_url) ($($rel.published_at))",
+            "SHA-256 of the build archive: $sha",
+            "Exact source: https://github.com/FFmpeg/FFmpeg/tree/$commit (also attached to the release as ffmpeg-source-$commit.tar.gz)",
+            "Build scripts: https://github.com/BtbN/FFmpeg-Builds",
+            "", $ver) | Set-Content "$dst/BUILD.txt"
+          Get-Content "$dst/BUILD.txt" -TotalCount 7
+          "DJ_FFMPEG=$((Resolve-Path "$dst/ffmpeg.exe").Path)" >> $env:GITHUB_ENV
+      - name: Collect GPL source for the bundled worker (Mutagen)
+        run: |
+          pip download --no-deps --no-binary :all: -d "$env:RUNNER_TEMP/src" ((Get-Content worker/requirements.txt | Select-String '^mutagen').Line -replace '\s*#.*$','')
+          Get-ChildItem "$env:RUNNER_TEMP/src"
       - name: Rust tests on Windows (core, online)
         env: { DJ_WORKER_PYTHON: python }
         run: cargo test -p dj-core -p dj-online
@@ -84,6 +121,13 @@ jobs:
           $w = "src-tauri/resources/worker/djworker/djworker.exe"
           '{"v":1,"id":1,"op":"hello","args":{}}' | & $w | Tee-Object -Variable out
           if ($out -notmatch '"ok": ?true') { throw "packaged worker did not answer hello" }
+          # Ship Mutagen's GPL text with the worker that bundles it.
+          $sd = Get-ChildItem "$env:RUNNER_TEMP/src/mutagen-*.tar.gz" | Select-Object -First 1
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/mut" | Out-Null
+          tar -xzf $sd.FullName -C "$env:RUNNER_TEMP/mut"
+          $copying = Get-ChildItem "$env:RUNNER_TEMP/mut" -Recurse -Filter COPYING | Select-Object -First 1
+          if (-not $copying) { throw "mutagen COPYING not found" }
+          Copy-Item $copying.FullName "src-tauri/resources/worker/djworker/MUTAGEN-LICENSE-GPL-2.0.txt"
       - name: Build the installer (NSIS, unsigned)
         run: |
           npm ci
@@ -92,4 +136,9 @@ jobs:
         with:
           name: dj-assistant-next-windows-unsigned
           path: desktop/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundled-third-party-source
+          path: ${{ runner.temp }}/src/*
           if-no-files-found: error

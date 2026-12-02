@@ -31,6 +31,11 @@ separate `latest.json` URL, and the owner's approval.
 
 ## FFmpeg
 
-Not bundled in previews. To bundle: use an **LGPL** build (not GPL), ship its
-licence and source offer in `THIRD_PARTY_NOTICES`, and place `ffmpeg.exe` next
-to `djworker.exe` (the worker looks there first, then `DJ_FFMPEG`, then `PATH`).
+Bundled from 3.0.0-alpha.1. The Windows CI job fetches an **LGPL** build,
+rejects GPL or non-free configurations, checks it has an Opus decoder, runs the
+Rust and worker tests against that exact binary (`DJ_FFMPEG`), and installs it
+as `ffmpeg\ffmpeg.exe` with `LICENSE.txt` and `BUILD.txt`. The app registers it
+at start-up and passes it to the worker. CI also uploads the artifact
+`bundled-third-party-source` (the FFmpeg source at the build's commit and the
+Mutagen source): **attach both files to every GitHub release** that carries the
+installer.

@@ -26,15 +26,23 @@ Dev only: vite 7.3.7, typescript 5.9.3, vitest 3.2.7, playwright 1.63.0, jsdom.
 - numpy 2.5.3 (BSD-3-Clause)
 - **mutagen 1.48.1 (GPL-2.0-or-later)**. The worker is a separate process that
   talks JSON over pipes, but it is *distributed* in the installer, so the
-  bundled worker is GPL-covered: ship mutagen's licence and offer its source
-  (the worker source is in this repository). If that is not acceptable, replace
-  the `tags` op (the app works without it: tag reading uses lofty in Rust).
+  bundled worker is GPL-covered. Each release ships mutagen's licence and
+  attaches the exact mutagen source (`mutagen-1.48.1.tar.gz`); the worker's own
+  source is in this public repository. The main app stays MIT: it only talks to
+  the worker over pipes. If GPL ever becomes unacceptable, replace the `tags` op
+  (the app works without it: tag reading uses lofty in Rust).
 - PyInstaller 6.22.3 (GPL-2.0 with a bootloader exception that permits
   distributing bundled apps) – build only.
 
 ## External programs
 
-- FFmpeg (optional, not bundled; see RELEASE.md for LGPL bundling).
+- **FFmpeg (LGPL build, bundled in the Windows installer)** as a separate
+  `ffmpeg.exe`, run only to read audio: Opus analysis, and spectrum checks of
+  non-WAV files. CI downloads the BtbN win64 LGPL build, refuses it if it was
+  configured with `--enable-gpl` or `--enable-nonfree`, records the build and
+  source commit in `ffmpeg/BUILD.txt`, and the release attaches that exact
+  source. Without it (developer builds) an FFmpeg on `PATH` or `DJ_FFMPEG` is
+  used, or those formats are skipped.
 
 ## Online services (all off by default)
 

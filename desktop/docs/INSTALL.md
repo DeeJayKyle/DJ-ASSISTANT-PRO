@@ -41,8 +41,8 @@ use Files → History & undo (or copy it from `backups`).
 
 - **"Analysis worker unavailable"** – spectrum checks and deep tag reads pause;
   everything else works. Reinstall, or check antivirus quarantined
-  `worker\djworker\djworker.exe`. Spectrum checks of non-WAV files need FFmpeg on
-  `PATH` (not bundled in previews; see DEPENDENCIES.md).
+  `worker\djworker\djworker.exe` or `ffmpeg\ffmpeg.exe`. Opus analysis and
+  spectrum checks of non-WAV files use the bundled FFmpeg.
 - **A drive shows "offline (kept)"** – plug it in and rescan; tracks were kept.
 - **"The file changed since the preview"** – another app changed it; preview again.
 - **"Could not replace the file"** – close Serato (or the app holding the file) and retry.

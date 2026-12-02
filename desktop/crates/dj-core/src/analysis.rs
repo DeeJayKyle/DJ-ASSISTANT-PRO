@@ -85,9 +85,136 @@ fn b64url(bytes: &[u8]) -> String {
     out
 }
 
+/// Collects interleaved samples from any decoder into mono, loudness, peak,
+/// clipping and a Chromaprint fingerprint.
+struct Acc {
+    sr: u32,
+    ch: usize,
+    mono: Vec<f32>,
+    peak: f32,
+    clipped_runs: i64,
+    run: usize,
+    meter: Option<ebur128::EbuR128>,
+    fp_config: rusty_chromaprint::Configuration,
+    printer: rusty_chromaprint::Fingerprinter,
+    fp_started: bool,
+    fp_limit: usize,
+    i16buf: Vec<i16>,
+}
+
+impl Acc {
+    fn new(sr: u32, ch: usize) -> Acc {
+        let ch = ch.max(1);
+        let fp_config = rusty_chromaprint::Configuration::preset_test2();
+        let mut printer = rusty_chromaprint::Fingerprinter::new(&fp_config);
+        let fp_started = printer.start(sr, ch as u32).is_ok();
+        Acc {
+            sr,
+            ch,
+            mono: Vec::new(),
+            peak: 0.0,
+            clipped_runs: 0,
+            run: 0,
+            meter: ebur128::EbuR128::new(
+                ch as u32,
+                sr,
+                ebur128::Mode::I | ebur128::Mode::SAMPLE_PEAK,
+            )
+            .ok(),
+            fp_config,
+            printer,
+            fp_started,
+            fp_limit: 120 * sr as usize,
+            i16buf: Vec::new(),
+        }
+    }
+
+    /// Interleaved samples, a whole number of frames.
+    fn push(&mut self, samples: &[f32]) {
+        let ch = self.ch;
+        if let Some(m) = self.meter.as_mut() {
+            let _ = m.add_frames_f32(samples);
+        }
+        if self.fp_started && self.mono.len() < self.fp_limit {
+            self.i16buf.clear();
+            self.i16buf.extend(
+                samples
+                    .iter()
+                    .map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16),
+            );
+            self.printer.consume(&self.i16buf);
+        }
+        for frame in samples.chunks_exact(ch) {
+            let mut sum = 0f32;
+            for &s in frame {
+                let a = s.abs();
+                if a > self.peak {
+                    self.peak = a;
+                }
+                if a >= 0.999 {
+                    self.run += 1;
+                    if self.run == 3 {
+                        self.clipped_runs += 1;
+                    }
+                } else {
+                    self.run = 0;
+                }
+                sum += s;
+            }
+            self.mono.push(sum / ch as f32);
+        }
+    }
+
+    fn finish(mut self) -> Result<Decoded, String> {
+        if self.mono.is_empty() {
+            return Err("no audio samples decoded".into());
+        }
+        let loudness = self
+            .meter
+            .and_then(|m| m.loudness_global().ok())
+            .filter(|l| l.is_finite());
+        let (fingerprint, encoded) = if self.fp_started {
+            self.printer.finish();
+            let fp = self.printer.fingerprint().to_vec();
+            let enc = if fp.is_empty() {
+                None
+            } else {
+                Some(b64url(
+                    &rusty_chromaprint::FingerprintCompressor::from(&self.fp_config).compress(&fp),
+                ))
+            };
+            (fp, enc)
+        } else {
+            (vec![], None)
+        };
+        Ok(Decoded {
+            mono: self.mono,
+            sample_rate: self.sr,
+            loudness_lufs: loudness,
+            peak: self.peak,
+            clipped_runs: self.clipped_runs,
+            fingerprint,
+            fingerprint_encoded: encoded,
+        })
+    }
+}
+
 /// Decode a file (read-only) to mono f32, measuring loudness, peak, clipping
-/// and a Chromaprint fingerprint on the way.
+/// and a Chromaprint fingerprint on the way. Uses the built-in decoders first,
+/// then FFmpeg (when it is bundled or installed) for formats they can't read,
+/// such as Opus.
 pub fn decode(path: &Path, max_seconds: f64) -> Result<Decoded, String> {
+    match decode_native(path, max_seconds) {
+        Ok(d) => Ok(d),
+        Err(native) => match crate::ffmpeg::path() {
+            Some(ff) => decode_ffmpeg(&ff, path, max_seconds)
+                .map_err(|e| format!("{native}; FFmpeg could not read it either: {e}")),
+            None => Err(native),
+        },
+    }
+}
+
+fn decode_native(path: &Path, max_seconds: f64) -> Result<Decoded, String> {
     let file = File::open(path).map_err(|e| format!("cannot open: {e}"))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -116,31 +243,21 @@ pub fn decode(path: &Path, max_seconds: f64) -> Result<Decoded, String> {
         .codec_params
         .sample_rate
         .ok_or("unknown sample rate")?;
-    let mut channels = track.codec_params.channels.map(|c| c.count()).unwrap_or(0);
     let max_frames = (max_seconds * sr as f64) as usize;
-
-    let mut mono: Vec<f32> = Vec::new();
-    let mut peak = 0f32;
-    let mut clipped_runs = 0i64;
-    let mut run = 0usize;
-    let mut meter: Option<ebur128::EbuR128> = None;
-    let fp_config = rusty_chromaprint::Configuration::preset_test2();
-    let mut printer = rusty_chromaprint::Fingerprinter::new(&fp_config);
-    let mut fp_started = false;
-    let fp_limit = 120 * sr as usize;
+    let mut acc: Option<Acc> = None;
     let mut sample_buf: Option<SampleBuffer<f32>> = None;
-    let mut i16buf: Vec<i16> = Vec::new();
 
     loop {
-        if mono.len() >= max_frames {
+        if acc.as_ref().map(|a| a.mono.len()).unwrap_or(0) >= max_frames {
             break;
         }
+        let started = acc.as_ref().map(|a| !a.mono.is_empty()).unwrap_or(false);
         let packet = match format.next_packet() {
             Ok(p) => p,
             Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
             Err(SymError::ResetRequired) => break,
             Err(e) => {
-                if mono.is_empty() {
+                if !started {
                     return Err(format!("could not read audio: {e}"));
                 }
                 break;
@@ -153,16 +270,13 @@ pub fn decode(path: &Path, max_seconds: f64) -> Result<Decoded, String> {
             Ok(d) => d,
             Err(SymError::DecodeError(_)) => continue, // skip a damaged frame
             Err(e) => {
-                if mono.is_empty() {
+                if !started {
                     return Err(format!("could not decode audio: {e}"));
                 }
                 break;
             }
         };
         let spec = *decoded.spec();
-        if channels == 0 {
-            channels = spec.channels.count();
-        }
         let ch = spec.channels.count().max(1);
         if sample_buf
             .as_ref()
@@ -173,76 +287,151 @@ pub fn decode(path: &Path, max_seconds: f64) -> Result<Decoded, String> {
         }
         let buf = sample_buf.as_mut().unwrap();
         buf.copy_interleaved_ref(decoded);
-        let samples = buf.samples();
-        if meter.is_none() {
-            meter =
-                ebur128::EbuR128::new(ch as u32, sr, ebur128::Mode::I | ebur128::Mode::SAMPLE_PEAK)
-                    .ok();
+        let a = acc.get_or_insert_with(|| Acc::new(sr, ch));
+        if a.ch != ch {
+            continue; // a channel layout change mid-stream: skip, don't garble
         }
-        if let Some(m) = meter.as_mut() {
-            let _ = m.add_frames_f32(samples);
+        a.push(buf.samples());
+    }
+    acc.ok_or_else(|| "no audio samples decoded".to_string())?
+        .finish()
+}
+
+/// Decode through FFmpeg as 32-bit float WAV on a pipe. The file is only read.
+fn decode_ffmpeg(ff: &Path, path: &Path, max_seconds: f64) -> Result<Decoded, String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(ff);
+    cmd.args(["-nostdin", "-hide_banner", "-v", "error", "-i"])
+        .arg(path)
+        .args([
+            "-t",
+            &format!("{max_seconds}"),
+            "-map",
+            "0:a:0",
+            "-vn",
+            "-sn",
+            "-dn",
+        ])
+        .args([
+            "-map_metadata",
+            "-1",
+            "-fflags",
+            "+bitexact",
+            "-flags:a",
+            "+bitexact",
+        ])
+        .args(["-c:a", "pcm_f32le", "-f", "wav", "pipe:1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("could not start FFmpeg: {e}"))?;
+    let mut stderr = child.stderr.take().unwrap();
+    let err_thread = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = (&mut stderr).take(64 * 1024).read_to_string(&mut s);
+        let mut sink = [0u8; 4096];
+        while matches!(stderr.read(&mut sink), Ok(n) if n > 0) {}
+        s
+    });
+    let mut out = std::io::BufReader::with_capacity(1 << 16, child.stdout.take().unwrap());
+    let result = read_wav_f32(&mut out, max_seconds);
+    drop(out);
+    let status = child.wait();
+    let msg = err_thread.join().unwrap_or_default();
+    match result {
+        Ok(d) => Ok(d),
+        Err(e) => {
+            let last = msg
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("");
+            let code = status.ok().and_then(|s| s.code());
+            Err(if last.is_empty() {
+                format!("{e} (exit {code:?})")
+            } else {
+                last.chars().take(300).collect()
+            })
         }
-        if !fp_started {
-            fp_started = printer.start(sr, ch as u32).is_ok();
-        }
-        if fp_started && mono.len() < fp_limit {
-            i16buf.clear();
-            i16buf.extend(
-                samples
-                    .iter()
-                    .map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16),
-            );
-            printer.consume(&i16buf);
-        }
-        for frame in samples.chunks(ch) {
-            let mut sum = 0f32;
-            for &s in frame {
-                let a = s.abs();
-                if a > peak {
-                    peak = a;
+    }
+}
+
+/// Reads a float WAV stream as written by FFmpeg to a pipe (sizes may be
+/// placeholders, so data runs to end of stream).
+fn read_wav_f32<R: std::io::Read>(r: &mut R, max_seconds: f64) -> Result<Decoded, String> {
+    let mut hdr = [0u8; 12];
+    r.read_exact(&mut hdr)
+        .map_err(|_| "no audio from FFmpeg".to_string())?;
+    if &hdr[0..4] != b"RIFF" || &hdr[8..12] != b"WAVE" {
+        return Err("FFmpeg output was not WAV".into());
+    }
+    let (mut ch, mut sr, mut bits) = (0usize, 0u32, 0u16);
+    loop {
+        let mut c = [0u8; 8];
+        r.read_exact(&mut c)
+            .map_err(|_| "no audio data from FFmpeg".to_string())?;
+        let size = u32::from_le_bytes([c[4], c[5], c[6], c[7]]) as usize;
+        match &c[0..4] {
+            b"data" => break,
+            id => {
+                if size > 1 << 20 {
+                    return Err("unexpected WAV chunk from FFmpeg".into());
                 }
-                if a >= 0.999 {
-                    run += 1;
-                    if run == 3 {
-                        clipped_runs += 1;
-                    }
-                } else {
-                    run = 0;
+                let mut body = vec![0u8; size + (size & 1)];
+                r.read_exact(&mut body)
+                    .map_err(|_| "truncated WAV header".to_string())?;
+                if id == b"fmt " && size >= 16 {
+                    ch = u16::from_le_bytes([body[2], body[3]]) as usize;
+                    sr = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
+                    bits = u16::from_le_bytes([body[14], body[15]]);
                 }
-                sum += s;
             }
-            mono.push(sum / ch as f32);
         }
     }
-    if mono.is_empty() {
-        return Err("no audio samples decoded".into());
+    if ch == 0 || ch > 64 || !(4000..=768_000).contains(&sr) || bits != 32 {
+        return Err(format!(
+            "unexpected audio format from FFmpeg ({ch} ch, {sr} Hz, {bits} bit)"
+        ));
     }
-    let loudness = meter
-        .and_then(|m| m.loudness_global().ok())
-        .filter(|l| l.is_finite());
-    let (fingerprint, encoded) = if fp_started {
-        printer.finish();
-        let fp = printer.fingerprint().to_vec();
-        let enc = if fp.is_empty() {
-            None
-        } else {
-            Some(b64url(
-                &rusty_chromaprint::FingerprintCompressor::from(&fp_config).compress(&fp),
-            ))
-        };
-        (fp, enc)
-    } else {
-        (vec![], None)
-    };
-    Ok(Decoded {
-        mono,
-        sample_rate: sr,
-        loudness_lufs: loudness,
-        peak,
-        clipped_runs,
-        fingerprint,
-        fingerprint_encoded: encoded,
-    })
+    let max_frames = (max_seconds * sr as f64) as usize;
+    let mut acc = Acc::new(sr, ch);
+    let frame_bytes = 4 * ch;
+    let mut buf = vec![0u8; frame_bytes * 4096];
+    let mut have = 0usize;
+    let mut samples: Vec<f32> = Vec::with_capacity(ch * 4096);
+    loop {
+        let n = r
+            .read(&mut buf[have..])
+            .map_err(|e| format!("reading FFmpeg output: {e}"))?;
+        have += n;
+        let whole = have / frame_bytes * frame_bytes;
+        if whole > 0 {
+            samples.clear();
+            samples.extend(buf[..whole].chunks_exact(4).map(|b| {
+                let v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                if v.is_finite() {
+                    v
+                } else {
+                    0.0
+                }
+            }));
+            acc.push(&samples);
+            buf.copy_within(whole..have, 0);
+            have -= whole;
+        }
+        if n == 0 || acc.mono.len() >= max_frames {
+            break;
+        }
+    }
+    acc.finish()
 }
 
 /// Average-decimate to roughly 11 kHz for tempo and key work.
@@ -991,6 +1180,43 @@ mod tests {
         assert!((intro - 13000).abs() <= 1000, "intro {intro}");
         assert!(a.cues.iter().any(|c| c.label.starts_with("Drop")));
         assert_eq!(a.waveform.len(), 800);
+    }
+
+    #[test]
+    fn reads_piped_float_wav_with_placeholder_sizes() {
+        // As FFmpeg writes to a pipe: unknown sizes, an extra chunk before data.
+        let (sr, ch) = (48_000u32, 2u16);
+        let mut w = Vec::new();
+        w.extend(b"RIFF");
+        w.extend(u32::MAX.to_le_bytes());
+        w.extend(b"WAVE");
+        w.extend(b"fmt ");
+        w.extend(18u32.to_le_bytes());
+        w.extend(3u16.to_le_bytes());
+        w.extend(ch.to_le_bytes());
+        w.extend(sr.to_le_bytes());
+        w.extend((sr * 8).to_le_bytes());
+        w.extend(8u16.to_le_bytes());
+        w.extend(32u16.to_le_bytes());
+        w.extend(0u16.to_le_bytes());
+        w.extend(b"LIST");
+        w.extend(3u32.to_le_bytes());
+        w.extend([1u8, 2, 3, 0]); // odd size is padded
+        w.extend(b"data");
+        w.extend(u32::MAX.to_le_bytes());
+        for i in 0..sr {
+            let s = (i as f32 * 440.0 * std::f32::consts::TAU / sr as f32).sin() * 0.5;
+            w.extend(s.to_le_bytes());
+            w.extend((-s).to_le_bytes());
+        }
+        w.extend([0u8; 5]); // a partial trailing frame is ignored
+        let d = read_wav_f32(&mut std::io::Cursor::new(w), 60.0).unwrap();
+        assert_eq!(d.sample_rate, sr);
+        assert_eq!(d.mono.len(), sr as usize);
+        assert!(d.mono.iter().all(|x| x.abs() < 1e-6)); // L and -L cancel
+        assert!((d.peak - 0.5).abs() < 1e-3);
+        // Respects the length limit.
+        assert!(read_wav_f32(&mut std::io::Cursor::new(b"RIFFxxxxWAVE".to_vec()), 1.0).is_err());
     }
 
     #[test]

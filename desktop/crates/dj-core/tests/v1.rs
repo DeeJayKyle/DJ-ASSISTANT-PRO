@@ -301,7 +301,6 @@ fn analysis_reads_audio_and_never_changes_files() {
     call(&app, "start_analysis", json!({}));
     let st = wait_job(&app, "analysis");
     assert_eq!(st["state"], "completed", "{st}");
-    // 19 readable files; Opus has no decoder and is recorded as an analysis error, not a crash
     assert_eq!(st["total"], 18, "{st}"); // 22 files minus 3 unreadable and 1 unsupported
     let sum = call(&app, "analysis_summary", json!({}));
     assert!(sum["analysed"].as_i64().unwrap() >= 16, "{sum}");
@@ -320,6 +319,20 @@ fn analysis_reads_audio_and_never_changes_files() {
     assert_eq!(d["row"]["bpm_source"], "tag"); // Warehouse 94 has a BPM tag
     let low = find(&search(&app, json!({"text": "low tide"})), "Low Tide.flac").clone();
     assert_eq!(low["energy_source"], "analysis");
+    // Opus has no built-in decoder: with FFmpeg (bundled in the installer,
+    // installed in CI) it is analysed; without it, it's an error, not a crash.
+    let op = call(
+        &app,
+        "track_detail",
+        json!({"id": id_of(&app, "Roller Rink.opus")}),
+    );
+    if dj_core::ffmpeg::path().is_some() {
+        assert_eq!(op["analysis"]["status"], "ok", "{}", op["analysis"]);
+        assert!(op["analysis"]["loudness_lufs"].as_f64().is_some());
+        assert_eq!(op["analysis"]["waveform"].as_array().unwrap().len(), 800);
+    } else {
+        assert_ne!(op["analysis"]["status"], "ok");
+    }
     // Re-running finds nothing new to do
     call(&app, "start_analysis", json!({}));
     assert_eq!(wait_job(&app, "analysis")["total"], 0);
@@ -1013,8 +1026,12 @@ fn safe_tag_writing_backs_up_verifies_and_rolls_back() {
     // Every attempt is journalled: one verified write with its backup, one failure.
     let j = call(&app, "recovery_list", json!({"open_only": false}));
     let j = j.as_array().unwrap();
-    assert!(j.iter().any(|r| r["kind"] == "tag_write" && r["state"] == "verified" && r["backup_path"] == json!(backup)));
-    assert!(j.iter().any(|r| r["kind"] == "tag_write" && r["state"] == "failed"));
+    assert!(j.iter().any(|r| r["kind"] == "tag_write"
+        && r["state"] == "verified"
+        && r["backup_path"] == json!(backup)));
+    assert!(j
+        .iter()
+        .any(|r| r["kind"] == "tag_write" && r["state"] == "failed"));
     assert_eq!(call(&app, "recovery_summary", json!({}))["interrupted"], 0);
     // rollback refuses because the file changed after the edit…
     let change = log[0]["id"].clone();
@@ -1141,7 +1158,11 @@ fn new_text_inputs_cannot_execute_sql() {
         "match_tracklist",
         json!({"text": format!("{evil} - {evil}")}),
     );
-    call(&app, "update_user_fields", json!({"ids": [1], "patch": {"event": evil, "notes": evil}}));
+    call(
+        &app,
+        "update_user_fields",
+        json!({"ids": [1], "patch": {"event": evil, "notes": evil}}),
+    );
     call(&app, "follow", json!({"name": evil}));
     call(&app, "gig_start", json!({"name": evil}));
     call(&app, "gig_event", json!({"kind": "note", "text": evil}));
@@ -2719,7 +2740,6 @@ impl Online for FreshPc {
     }
 }
 
-
 #[test]
 fn serato_markers_are_read_from_geob_and_survive_tag_writes() {
     use lofty::config::{ParseOptions, WriteOptions};
@@ -2729,15 +2749,38 @@ fn serato_markers_are_read_from_geob_and_survive_tag_writes() {
     let e = env();
     let target = e.music.join("Afrobeats/Lagos Lights - Sunrise Groove.mp3");
     {
-        let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&target).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&target)
+            .unwrap();
         let mut file = lofty::mpeg::MpegFile::read_from(&mut f, ParseOptions::new()).unwrap();
         let tag = file.id3v2_mut().unwrap();
         for (desc, data) in [
-            ("Serato Markers2", dj_core::serato_lib::fixtures::markers2(&[(0, 2500, [0xcc, 0, 0], "Drop")], &[(1, 1000, 9000, "Loop")], Some([0, 0x99, 0xff]))),
-            ("Serato BeatGrid", dj_core::serato_lib::fixtures::beatgrid(&[], (0.05, 104.0))),
+            (
+                "Serato Markers2",
+                dj_core::serato_lib::fixtures::markers2(
+                    &[(0, 2500, [0xcc, 0, 0], "Drop")],
+                    &[(1, 1000, 9000, "Loop")],
+                    Some([0, 0x99, 0xff]),
+                ),
+            ),
+            (
+                "Serato BeatGrid",
+                dj_core::serato_lib::fixtures::beatgrid(&[], (0.05, 104.0)),
+            ),
         ] {
-            let g = GeneralEncapsulatedObject::new(TextEncoding::Latin1, Some("application/octet-stream".into()), None, Some(desc.into()), data);
-            tag.insert(Frame::Binary(lofty::id3::v2::BinaryFrame::new(lofty::id3::v2::FrameId::Valid("GEOB".into()), g.as_bytes(WriteOptions::default()).unwrap())));
+            let g = GeneralEncapsulatedObject::new(
+                TextEncoding::Latin1,
+                Some("application/octet-stream".into()),
+                None,
+                Some(desc.into()),
+                data,
+            );
+            tag.insert(Frame::Binary(lofty::id3::v2::BinaryFrame::new(
+                lofty::id3::v2::FrameId::Valid("GEOB".into()),
+                g.as_bytes(WriteOptions::default()).unwrap(),
+            )));
         }
         use std::io::Seek;
         f.seek(std::io::SeekFrom::Start(0)).unwrap();
@@ -2753,9 +2796,21 @@ fn serato_markers_are_read_from_geob_and_survive_tag_writes() {
     assert_eq!(m["grid_bpm"], 104.0);
     assert_eq!(m["color"], "#0099FF");
     // An approved tag write keeps every Serato marker exactly.
-    call(&app, "set_setting", json!({"key": "allow_file_changes", "value": true}));
-    let pv = call(&app, "write_preview", json!({"ids": [id], "values": {"genre": "Afro House"}}));
-    let res = call(&app, "write_apply", json!({"token": pv["token"], "approved": true}));
+    call(
+        &app,
+        "set_setting",
+        json!({"key": "allow_file_changes", "value": true}),
+    );
+    let pv = call(
+        &app,
+        "write_preview",
+        json!({"ids": [id], "values": {"genre": "Afro House"}}),
+    );
+    let res = call(
+        &app,
+        "write_apply",
+        json!({"token": pv["token"], "approved": true}),
+    );
     assert_eq!(res[0]["status"], "done", "{res}");
     app.wait_for_scan();
     assert_eq!(call(&app, "serato_markers", json!({"id": id})), m);

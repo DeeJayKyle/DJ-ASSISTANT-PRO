@@ -8,7 +8,19 @@ dependency list with licences is in `docs/DEPENDENCIES.md` and the lock files
 - Symphonia (MPL-2.0) — source: https://github.com/pdeljanov/Symphonia
 - Inter font (SIL Open Font License 1.1).
 - NumPy (BSD-3-Clause).
-- Mutagen (GPL-2.0-or-later) — bundled in the analysis worker; source:
-  https://github.com/quodlibet/mutagen ; the worker's own source is in `worker/`.
+- FFmpeg (LGPL-2.1-or-later; an LGPL build without GPL or non-free parts) —
+  bundled as a separate program, `ffmpeg\ffmpeg.exe`, used only to read audio.
+  Its licence is `ffmpeg\LICENSE.txt` and `ffmpeg\BUILD.txt` names the exact
+  build and source commit. The matching source is attached to each GitHub
+  release (`ffmpeg-source-<commit>.tar.gz`) and is at
+  https://github.com/FFmpeg/FFmpeg. You may replace `ffmpeg.exe` with your own
+  build. Opus decoding is FFmpeg's own decoder (and libopus, BSD-3-Clause).
+- Mutagen (GPL-2.0-or-later) — bundled in the analysis worker, which as a whole
+  is therefore distributed under the GPL-2.0-or-later. Mutagen's source is
+  attached to each GitHub release (`mutagen-1.48.1.tar.gz`) and is at
+  https://github.com/quodlibet/mutagen ; the GPL text is
+  `worker\djworker\MUTAGEN-LICENSE-GPL-2.0.txt`. The worker's own source is in `worker/`
+  of https://github.com/DeeJayKyle/DJ-ASSISTANT-PRO . The rest of the app
+  is a separate program that talks to the worker over pipes.
 - PyInstaller bootloader (GPL-2.0 with bootloader exception).
 - Tauri, React, lucide (MIT / Apache-2.0 / ISC).

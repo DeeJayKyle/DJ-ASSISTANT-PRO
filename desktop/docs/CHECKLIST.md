@@ -24,5 +24,5 @@ Win CI = GitHub Actions `windows-2022` ("Desktop Next" workflow).
 
 ## Open items
 
-- Opus analysis (Symphonia lacks Opus); Serato Autotags/DJ 4 history; rekordbox import; Gig Mode UI; Quick Prep; Discogs.
-- Windows timings, signed installer, FFmpeg bundling decision, test against a real (copied) 2.7 catalogue by the owner.
+- Serato Autotags/DJ 4 history; rekordbox import; Gig Mode UI; Quick Prep; Discogs.
+- Windows timings, signed installer, test against a real (copied) 2.7 catalogue by the owner.
