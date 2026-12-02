@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   Activity, BadgeCheck, Bot, Copy, Database, Disc3, FileCog, FolderInput, Gauge, HeartPulse, Home, Library, ListMusic,
   Minus, PanelLeftClose, FileQuestion, Layers, FolderTree, ListPlus, Music2, ShieldCheck, Inbox, PanelLeftOpen, Radar, Search, Settings as Cog, Square, Waves, X,
+  PenLine, Usb,
 } from "lucide-react";
 import { isDesktop } from "./lib/api";
 import { getState as snapshot, go, setPrefs, setState, useStore, type Page } from "./lib/store";
@@ -31,6 +32,8 @@ import { PlaylistPage } from "./pages/Playlist";
 import { RiddimsPage } from "./pages/Riddims";
 import { BackupsPage } from "./pages/Backups";
 import { IntakePage } from "./pages/Intake";
+import { TagEditorPage } from "./pages/TagEditor";
+import { UsbPrepPage } from "./pages/UsbPrep";
 
 interface NavItem { page: Page; label: string; icon: React.ReactNode; key?: string }
 const NAV: { group: string; items: NavItem[] }[] = [
@@ -43,6 +46,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
       { page: "cratemanager", label: "Crate manager", icon: <FolderTree size={17} /> },
       { page: "missing", label: "Missing tracks", icon: <FileQuestion size={17} /> },
       { page: "intake", label: "New music", icon: <Inbox size={17} /> },
+      { page: "tags", label: "Tag editor", icon: <PenLine size={17} /> },
       { page: "sources", label: "Folders & scans", icon: <FolderInput size={17} /> },
     ],
   },
@@ -65,6 +69,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
       { page: "riddims", label: "Riddims", icon: <Music2 size={17} /> },
       { page: "discovery", label: "Discovery", icon: <Radar size={17} /> },
       { page: "serato", label: "Serato & exports", icon: <Disc3 size={17} /> },
+      { page: "usb", label: "USB & rekordbox", icon: <Usb size={17} /> },
     ],
   },
   {
@@ -227,6 +232,8 @@ function PageView() {
     case "riddims": return <RiddimsPage />;
     case "backups": return <BackupsPage />;
     case "intake": return <IntakePage />;
+    case "tags": return <TagEditorPage />;
+    case "usb": return <UsbPrepPage />;
   }
 }
 

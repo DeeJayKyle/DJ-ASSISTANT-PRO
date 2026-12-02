@@ -1,6 +1,6 @@
 // API calls and types for the 3.0 library tools. Every one of these changes
 // the DJ Assistant catalogue only; music files and Serato's folder are read.
-import { call } from "./api";
+import { call, type Selection } from "./api";
 import type { TrackRow, TracklistMatch } from "./types";
 
 export interface RelinkCandidate {
@@ -100,3 +100,28 @@ export async function waitJob(kind: string): Promise<import("./types").JobState>
     await new Promise((r) => setTimeout(r, 500));
   }
 }
+
+// ---------- Part 3: batch tag editor, cue overview, USB / rekordbox prep ----------
+export type TagField =
+  | "title" | "artist" | "album" | "genre" | "year" | "original_year" | "bpm" | "key" | "energy" | "rating"
+  | "mood" | "color" | "version_label" | "clean_explicit" | "record_label" | "event" | "notes";
+export type TagValue = string | number | null;
+export interface TagRow { id: number; file_name: string; present: boolean; values: Record<TagField, TagValue>; own: TagField[] }
+export interface TagEdit { id: number; field: TagField; value: TagValue }
+export interface TagBatch { id: number; label: string | null; edits: number; tracks: number; created_at: number; undone_at: number | null }
+export interface CueMarker { kind: "cue" | "loop"; slot: number; start_ms: number; end_ms: number | null; color: string; name: string; locked: boolean }
+export interface CueTrack {
+  id: number; artist: string | null; title: string | null; file_name: string; readable: boolean;
+  cues?: CueMarker[]; loops?: CueMarker[]; bpm_locked?: boolean; grid_bpm?: number | null; has_grid?: boolean;
+}
+export interface CueOverview { tracks: CueTrack[]; with_cues: number; without_cues: number; unreadable: number; note: string }
+export interface UsbLayout { items: { track_id: number; folder: string }[]; playlists: { name: string; path: string; track_ids: number[] }[]; crates: number }
+
+export const tagTools = {
+  rows: (sel: Selection) => call<TagRow[]>("tag_rows", sel),
+  apply: (edits: TagEdit[], label: string | null) => call<{ batch_id: number | null; changed: number; unchanged: number; missing: number }>("tag_batch_apply", { edits, label }),
+  undo: (batch_id: number) => call<{ restored: number; kept_newer: number; tracks_gone: number }>("tag_batch_undo", { batch_id }),
+  history: () => call<TagBatch[]>("tag_batch_history", { limit: 50 }),
+  cues: (sel: Selection) => call<CueOverview>("cue_overview", sel),
+  usbLayout: (crate_ids: number[]) => call<UsbLayout>("usb_layout", { crate_ids }),
+};

@@ -21,6 +21,8 @@ const COMMANDS: { label: string; page?: Page; run?: () => void; words: string }[
   { label: "Riddims", page: "riddims", words: "riddim dancehall reggae group" },
   { label: "Backup & restore, move library to a new drive", page: "backups", words: "backup restore test safety move migrate drive copy" },
   { label: "New music intake", page: "intake", words: "new music intake downloads inbox import promo" },
+  { label: "Tag editor: batch edit track info, cue points", page: "tags", words: "tag editor batch edit genre artist fill find replace cue points loops" },
+  { label: "USB & rekordbox: copy crates to a drive", page: "usb", words: "usb rekordbox cdj pioneer drive export copy crates xml" },
   { label: "Low bitrate & upgrades", page: "quality", words: "quality bitrate upgrade spectrum compare" },
   { label: "Library health", page: "health", words: "health missing metadata errors offline" },
   { label: "Build a set", page: "sets", words: "set plan order gig prep" },

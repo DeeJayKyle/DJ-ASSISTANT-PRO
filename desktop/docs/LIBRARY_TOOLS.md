@@ -23,6 +23,14 @@ The second set copies or restores files, always previewed, approved and backed u
 | Library migration | Safety → Backup & move → Move library | Copies a music folder to a new, empty folder/drive with verification, then a separate approved switch repoints the catalogue (ids, crates, edits, analysis kept); switch back while the old folder exists | Never overwrites, never deletes originals; switch refuses if any track's copy is missing or a different size | Verified (Linux). Serato paths for the new drive (via the Serato export) **untested on real Serato** |
 | New music intake | Library → New music | Reviews audio in a folder (e.g. Downloads), flags files already owned (identical contents), copies ticked files into a library folder by pattern (`{genre}`, `{artist}`, `{album}`, `{year}`, `{label}`), scans them in and adds them to a crate | Sources only read; never overwrites; needs "Allow file changes"; preview and approval | Verified (Linux) |
 
+## Tags, cues and USB (built conservatively)
+
+| Tool | Page | What it does | Safety | Status |
+|---|---|---|---|---|
+| Tag editor | Library → Tag editor | Grid of a crate's (or the selected) tracks with 17 fields; set all/ticked, fill down, find and replace, Title Case; review every change before saving | Catalogue only. A bad value saves nothing. Every batch keeps the old values; undo puts them back exactly and keeps any value changed again since. Writing to the files is the existing previewed "write tags" step, which needs "Allow file changes" | Verified (Linux): `tests/tag_tools.rs`, e2e |
+| Cue overview | Tag editor → Cue points | Serato cue points (slot, time, colour, name), loops and beatgrid/BPM lock read from each file's tags, per crate | **Read only.** No cue editing or copying until tested on real Serato installs and players | Parser verified with built tags; **untested on real Serato files** |
+| USB & rekordbox | Prepare → USB & rekordbox | Chosen crates become folders on a drive (nested crates nest), one `.m3u8` per crate, verified copies, optional clean tags in the copies, optional `rekordbox.xml` whose locations point at the copies | Library and Serato only read; new folder only, never overwrites; free space checked | Copying verified (Linux). **Untested on CDJs/XDJs, controllers and real rekordbox imports.** CDJs need rekordbox's own Export after importing the XML |
+
 ## How the audio comparison works
 
 Local analysis already stores a Chromaprint fingerprint of each file's first two
@@ -35,5 +43,6 @@ Fingerprints only exist for analysed tracks.
 ## Schema
 
 Migration 11 adds `relinks` (approved relinks with the old row, for undo),
-`riddim_reviews` (confirm/reject decisions), `backups` and `library_moves`.
+`riddim_reviews` (confirm/reject decisions), `backups`, `library_moves`,
+and `tag_batches`/`tag_batch_edits` (batch tag edits with old values, for undo).
 Nothing existing is altered.

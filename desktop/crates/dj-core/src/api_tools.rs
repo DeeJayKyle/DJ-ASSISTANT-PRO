@@ -242,6 +242,29 @@ impl App {
                     crate::intake::run(&db, &plan, &chosen, ctl, p)
                 })?
             }
+            // ---------- batch tag editor (catalogue only, undoable) ----------
+            "tag_fields" => json!(crate::tag_batch::field_names()),
+            "tag_rows" => {
+                let ids = self.resolve_ids(a)?;
+                json!(crate::tag_batch::rows(&lock(&self.conn), &ids)?)
+            }
+            "tag_batch_apply" => {
+                let edits: Vec<crate::tag_batch::Edit> = arg(a, "edits")?;
+                let label: Option<String> = arg(a, "label")?;
+                crate::tag_batch::apply(&lock(&self.conn), &edits, label.as_deref())?
+            }
+            "tag_batch_undo" => crate::tag_batch::undo(&lock(&self.conn), arg(a, "batch_id")?)?,
+            "tag_batch_history" => json!(crate::tag_batch::history(
+                &lock(&self.conn),
+                arg::<Option<i64>>(a, "limit")?.unwrap_or(50).clamp(1, 500)
+            )?),
+            // ---------- USB / rekordbox prep (layout for a gig pack) ----------
+            "usb_layout" => crate::dj_export::usb_layout(&lock(&self.conn), &arg::<Vec<i64>>(a, "crate_ids")?)?,
+            // ---------- cue overview (read-only) ----------
+            "cue_overview" => {
+                let ids = self.resolve_ids(a)?;
+                crate::tag_batch::cue_overview(&lock(&self.conn), &ids)?
+            }
             _ => return invalid(format!("unknown command '{cmd}'")),
         })
     }

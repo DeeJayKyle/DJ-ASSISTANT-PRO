@@ -542,6 +542,22 @@ CREATE TABLE library_moves (
     switched_at INTEGER,
     switched_back_at INTEGER
 );
+-- Batch edits of catalogue fields, kept so a batch can be undone exactly.
+CREATE TABLE tag_batches (
+    id INTEGER PRIMARY KEY,
+    label TEXT,
+    edits INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    undone_at INTEGER
+);
+CREATE TABLE tag_batch_edits (
+    batch_id INTEGER NOT NULL REFERENCES tag_batches(id) ON DELETE CASCADE,
+    track_id INTEGER NOT NULL,
+    field TEXT NOT NULL,
+    old_value TEXT,
+    new_value TEXT
+);
+CREATE INDEX idx_tag_batch_edits ON tag_batch_edits(batch_id);
 "#,
 ];
 

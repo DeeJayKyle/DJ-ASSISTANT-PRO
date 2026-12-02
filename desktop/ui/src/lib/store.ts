@@ -9,7 +9,7 @@ import type { JobState, ScanProgress, Settings, Stats } from "./types";
 export type Page =
   | "home" | "library" | "crates" | "review" | "analysis" | "duplicates" | "quality" | "health"
   | "files" | "serato" | "discovery" | "sets" | "migrate" | "settings" | "sources"
-  | "missing" | "versions" | "cratemanager" | "playlist" | "riddims" | "backups" | "intake";
+  | "missing" | "versions" | "cratemanager" | "playlist" | "riddims" | "backups" | "intake" | "tags" | "usb";
 
 export interface Route { page: Page; arg: string | null }
 export interface Toast { id: number; text: string; kind: "info" | "bad"; action?: { label: string; run: () => void } }
@@ -34,7 +34,7 @@ export interface AppState {
   libraryQuery: { text?: string | null; filters?: import("./types").RuleSet | null; label?: string } | null;
 }
 
-const PAGES: Page[] = ["home", "library", "crates", "review", "analysis", "duplicates", "quality", "health", "files", "serato", "discovery", "sets", "migrate", "settings", "sources", "missing", "versions", "cratemanager", "playlist", "riddims", "backups", "intake"];
+const PAGES: Page[] = ["home", "library", "crates", "review", "analysis", "duplicates", "quality", "health", "files", "serato", "discovery", "sets", "migrate", "settings", "sources", "missing", "versions", "cratemanager", "playlist", "riddims", "backups", "intake", "tags", "usb"];
 
 export function parseHash(h: string): Route {
   const [p, ...rest] = h.replace(/^#\/?/, "").split("/");

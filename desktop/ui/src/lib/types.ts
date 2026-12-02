@@ -535,6 +535,7 @@ export interface PackOptions {
   playlists?: { name: string; path: string; track_ids: number[] }[];
   zip?: boolean;
   write_tags?: boolean;
+  rekordbox_xml?: boolean;
 }
 
 export interface Account {

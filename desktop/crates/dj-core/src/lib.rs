@@ -54,6 +54,7 @@ pub mod serato;
 pub mod serato_lib;
 pub mod sets;
 pub mod suggest;
+pub mod tag_batch;
 pub mod templates;
 pub mod text;
 pub mod vcopy;

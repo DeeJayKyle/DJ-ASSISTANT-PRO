@@ -22,7 +22,7 @@ let failed = 0;
 async function step(name, fn) {
   const t = Date.now();
   try { await fn(); results.push(["PASS", name, Date.now() - t]); }
-  catch (e) { failed++; results.push(["FAIL", name, Date.now() - t, e.message.split("\n")[0]]); }
+  catch (e) { failed++; results.push(["FAIL", name, Date.now() - t, e.message.split("\n").slice(0, 6).join(" | ")]); }
 }
 const expect = (cond, msg) => { if (!cond) throw new Error(msg); };
 
@@ -143,7 +143,7 @@ try {
     expect(l.rows.length > 0, "spectrum results stored");
   });
 
-  for (const p of ["home", "review", "analysis", "duplicates", "quality", "health", "serato", "discovery", "sets", "migrate", "settings", "sources", "missing", "versions", "cratemanager", "playlist", "riddims", "backups", "intake"]) {
+  for (const p of ["home", "review", "analysis", "duplicates", "quality", "health", "serato", "discovery", "sets", "migrate", "settings", "sources", "missing", "versions", "cratemanager", "playlist", "riddims", "backups", "intake", "tags", "usb"]) {
     await step(`page renders without errors: ${p}`, async () => {
       const before = errors.length;
       await page.goto(`http://127.0.0.1:5199/#/${p}`);
@@ -203,6 +203,46 @@ try {
     await shot("42-backups");
     const list = await api("backup_list");
     expect(list[0].test_restore_ok === true, "test restore recorded");
+  });
+
+  await step("tag editor: set genre for a crate, review, save, then undo", async () => {
+    const c = (await api("list_crates")).find((x) => x.name === "E2E playlist");
+    await page.goto("http://127.0.0.1:5199/#/tags");
+    await page.getByRole("heading", { name: "Tag editor" }).waitFor();
+    await page.getByLabel("Tracks to edit").selectOption(String(c.id));
+    await page.getByLabel("Field").selectOption("genre");
+    await page.getByLabel("Value").fill("E2E Genre");
+    await page.getByRole("button", { name: "Set all" }).click();
+    await page.getByRole("button", { name: /^Review \d+ change/ }).click();
+    await shot("43-tag-review");
+    await page.getByRole("dialog").getByRole("button", { name: "Save to catalogue" }).click();
+    await page.getByText(/Saved \d+ change/).waitFor();
+    let rows = await api("tag_rows", { crate_id: c.id });
+    expect(rows.every((r) => r.values.genre === "E2E Genre"), "genre saved");
+    await page.locator("section", { has: page.getByRole("heading", { name: "Recent tag batches" }) }).getByRole("button", { name: "Undo" }).first().click();
+    await page.getByText(/Put back \d+ value/).waitFor();
+    rows = await api("tag_rows", { crate_id: c.id });
+    expect(rows.every((r) => r.values.genre !== "E2E Genre"), "genre undone");
+    await page.getByRole("tab", { name: "Cue points (read-only)" }).click();
+    await page.getByRole("button", { name: "Read cue points" }).click();
+    await page.getByText(/with cues/).waitFor();
+  });
+
+  await step("USB & rekordbox: a crate is copied to a drive with playlists and rekordbox.xml", async () => {
+    const usb = join(tmp, "USB");
+    mkdirSync(usb, { recursive: true });
+    await page.goto("http://127.0.0.1:5199/#/usb");
+    await page.getByRole("heading", { name: "USB & rekordbox" }).waitFor();
+    await page.getByLabel("Include crate E2E playlist").check();
+    page.once("dialog", (d) => d.accept(usb));
+    await page.getByRole("button", { name: /Choose drive/ }).click();
+    await page.getByRole("button", { name: "Preview" }).click();
+    await page.getByText(/^Preview: \d+ file/).waitFor();
+    await shot("44-usb");
+    await page.getByRole("button", { name: "Copy to the drive" }).click();
+    await page.getByText(/^Done: /).waitFor({ timeout: 20000 });
+    expect(existsSync(join(usb, "DJ Assistant USB", "rekordbox.xml")), "rekordbox.xml written");
+    expect(existsSync(join(usb, "DJ Assistant USB", "Playlists", "E2E playlist.m3u8")), "playlist written");
   });
 
   await step("layout holds at small and large window sizes", async () => {
