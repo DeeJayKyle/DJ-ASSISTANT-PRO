@@ -142,7 +142,21 @@ pub fn accept(conn: &Connection, id: i64, edited: Option<&str>) -> Result<()> {
         "record_label" => p.record_label = Some(Some(v)),
         _ => return invalid("unknown field"),
     }
+    // Remember exactly what "yours" held before, so undo can put it back.
+    let col = user_column(&field)?;
+    let previous: Option<String> = conn
+        .query_row(&format!("SELECT CAST({col} AS TEXT) FROM track_user WHERE track_id=?1"), params![track_id], |r| r.get(0))
+        .optional()?
+        .flatten();
     library::update_user_fields(conn, &[track_id], &p)?;
+    let applied: Option<String> = conn
+        .query_row(&format!("SELECT CAST({col} AS TEXT) FROM track_user WHERE track_id=?1"), params![track_id], |r| r.get(0))
+        .optional()?
+        .flatten();
+    conn.execute(
+        "INSERT OR REPLACE INTO suggestion_decisions(suggestion_id, track_id, field, had_override, previous_value, applied_value, decided_by, at, undone_at) VALUES (?1,?2,?3,?4,?5,?6,'you',?7,NULL)",
+        params![id, track_id, field, previous.is_some(), previous, applied, now_ms()],
+    )?;
     conn.execute(
         "UPDATE suggestions SET status='accepted', decided_at=?2 WHERE id=?1",
         params![id, now_ms()],
@@ -166,12 +180,87 @@ pub fn reject(conn: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// The `track_user` column a suggestion field lands in (fixed whitelist).
+fn user_column(field: &str) -> Result<&'static str> {
+    Ok(match field {
+        "title" => "title",
+        "artist" => "artist",
+        "album" => "album",
+        "genre" => "genre",
+        "year" => "year",
+        "original_year" => "original_year",
+        "bpm" => "bpm",
+        "key" => "musical_key",
+        "version_label" => "version_label",
+        "record_label" => "record_label",
+        _ => return invalid("unknown field"),
+    })
+}
+
+/// Undo a decision. For an approved suggestion the value you had before is
+/// put back exactly (or cleared if you had none) — unless you have changed
+/// that value since, in which case your newer value is kept.
 pub fn reset(conn: &Connection, id: i64) -> Result<()> {
-    conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    let dec: Option<(i64, String, Option<String>, Option<String>)> = tx
+        .query_row(
+            "SELECT d.track_id, d.field, d.previous_value, d.applied_value FROM suggestion_decisions d JOIN suggestions s ON s.id=d.suggestion_id \
+             WHERE d.suggestion_id=?1 AND d.undone_at IS NULL AND s.status='accepted'",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    if let Some((track_id, field, previous, applied)) = dec {
+        let col = user_column(&field)?;
+        let now: Option<String> = tx
+            .query_row(&format!("SELECT CAST({col} AS TEXT) FROM track_user WHERE track_id=?1"), params![track_id], |r| r.get(0))
+            .optional()?
+            .flatten();
+        if now == applied {
+            tx.execute(&format!("UPDATE track_user SET {col}=?2, updated_at=?3 WHERE track_id=?1"), params![track_id, previous, now_ms()])?;
+        }
+        tx.execute("UPDATE suggestion_decisions SET undone_at=?2 WHERE suggestion_id=?1", params![id, now_ms()])?;
+    }
+    tx.execute(
         "UPDATE suggestions SET status='pending', decided_at=NULL WHERE id=?1",
         params![id],
     )?;
+    tx.commit()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod undo_tests {
+    use super::*;
+
+    #[test]
+    fn undo_restores_the_exact_previous_value() {
+        let c = crate::db::open_in_memory().unwrap();
+        c.execute_batch(
+            "INSERT INTO library_roots(id, path, path_key, added_at) VALUES (1,'/m','/m',0);
+             INSERT INTO tracks(id, uid, root_id, path, path_key, rel_path, file_name, extension, file_size, read_status, first_seen_at, last_seen_at)
+               VALUES (1,'u',1,'/m/a.mp3','/m/a.mp3','a.mp3','a.mp3','mp3',1,'ok',0,0);
+             INSERT INTO track_user(track_id, genre, updated_at) VALUES (1, 'Afro House', 0);
+             INSERT INTO suggestions(id, track_id, field, suggested_value, source, status, created_at) VALUES (10, 1, 'genre', 'House', 'test', 'pending', 0);
+             INSERT INTO suggestions(id, track_id, field, suggested_value, source, status, created_at) VALUES (11, 1, 'bpm', '124', 'test', 'pending', 0);",
+        )
+        .unwrap();
+        let get = |col: &str| -> Option<String> { c.query_row(&format!("SELECT CAST({col} AS TEXT) FROM track_user WHERE track_id=1"), [], |r| r.get(0)).unwrap() };
+        accept(&c, 10, None).unwrap();
+        assert_eq!(get("genre").as_deref(), Some("House"));
+        reset(&c, 10).unwrap();
+        assert_eq!(get("genre").as_deref(), Some("Afro House"), "previous value restored");
+        // No previous value: undo clears it again.
+        accept(&c, 11, None).unwrap();
+        assert!(get("bpm").is_some());
+        reset(&c, 11).unwrap();
+        assert_eq!(get("bpm"), None);
+        // Changed by you after approving: your newer value is kept.
+        accept(&c, 10, None).unwrap();
+        c.execute("UPDATE track_user SET genre='Deep House' WHERE track_id=1", []).unwrap();
+        reset(&c, 10).unwrap();
+        assert_eq!(get("genre").as_deref(), Some("Deep House"));
+    }
 }
 
 fn strip_track_number(s: &str) -> &str {
