@@ -182,7 +182,7 @@ pub fn import_crates(conn: &Connection, serato_dir: &Path) -> Result<Value> {
     )
 }
 
-fn split_csv_line(line: &str) -> Vec<String> {
+pub(crate) fn split_csv_line(line: &str) -> Vec<String> {
     let mut out = vec![];
     let mut cur = String::new();
     let mut q = false;

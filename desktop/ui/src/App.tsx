@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Activity, BadgeCheck, Bot, Copy, Database, Disc3, FileCog, FolderInput, Gauge, HeartPulse, Home, Library, ListMusic,
-  Minus, PanelLeftClose, PanelLeftOpen, Radar, Search, Settings as Cog, Square, Waves, X,
+  Minus, PanelLeftClose, FileQuestion, Layers, FolderTree, ListPlus, Music2, PanelLeftOpen, Radar, Search, Settings as Cog, Square, Waves, X,
 } from "lucide-react";
 import { isDesktop } from "./lib/api";
 import { getState as snapshot, go, setPrefs, setState, useStore, type Page } from "./lib/store";
@@ -24,6 +24,11 @@ import { SetsPage } from "./pages/Sets";
 import { MigratePage } from "./pages/Migrate";
 import { SettingsPage } from "./pages/Settings";
 import { SourcesPage } from "./pages/Sources";
+import { MissingPage } from "./pages/Missing";
+import { VersionsPage } from "./pages/Versions";
+import { CrateManagerPage } from "./pages/CrateManager";
+import { PlaylistPage } from "./pages/Playlist";
+import { RiddimsPage } from "./pages/Riddims";
 
 interface NavItem { page: Page; label: string; icon: React.ReactNode; key?: string }
 const NAV: { group: string; items: NavItem[] }[] = [
@@ -33,6 +38,8 @@ const NAV: { group: string; items: NavItem[] }[] = [
     items: [
       { page: "library", label: "Tracks", icon: <Library size={17} />, key: "Ctrl+1" },
       { page: "crates", label: "Crates", icon: <ListMusic size={17} />, key: "Ctrl+2" },
+      { page: "cratemanager", label: "Crate manager", icon: <FolderTree size={17} /> },
+      { page: "missing", label: "Missing tracks", icon: <FileQuestion size={17} /> },
       { page: "sources", label: "Folders & scans", icon: <FolderInput size={17} /> },
     ],
   },
@@ -43,6 +50,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
       { page: "review", label: "Review changes", icon: <BadgeCheck size={17} /> },
       { page: "health", label: "Health", icon: <HeartPulse size={17} /> },
       { page: "duplicates", label: "Duplicates", icon: <Copy size={17} /> },
+      { page: "versions", label: "Versions", icon: <Layers size={17} /> },
       { page: "quality", label: "Quality & upgrades", icon: <Gauge size={17} /> },
     ],
   },
@@ -50,6 +58,8 @@ const NAV: { group: string; items: NavItem[] }[] = [
     group: "Prepare",
     items: [
       { page: "sets", label: "Set builder", icon: <Activity size={17} /> },
+      { page: "playlist", label: "Playlist to crate", icon: <ListPlus size={17} /> },
+      { page: "riddims", label: "Riddims", icon: <Music2 size={17} /> },
       { page: "discovery", label: "Discovery", icon: <Radar size={17} /> },
       { page: "serato", label: "Serato & exports", icon: <Disc3 size={17} /> },
     ],
@@ -206,6 +216,11 @@ function PageView() {
     case "migrate": return <MigratePage />;
     case "settings": return <SettingsPage />;
     case "sources": return <SourcesPage />;
+    case "missing": return <MissingPage />;
+    case "versions": return <VersionsPage />;
+    case "cratemanager": return <CrateManagerPage />;
+    case "playlist": return <PlaylistPage />;
+    case "riddims": return <RiddimsPage />;
   }
 }
 

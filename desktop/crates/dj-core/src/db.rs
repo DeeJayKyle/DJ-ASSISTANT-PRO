@@ -493,6 +493,29 @@ CREATE INDEX IF NOT EXISTS idx_tracks_year ON tracks(year);
 CREATE INDEX IF NOT EXISTS idx_tracks_bitrate ON tracks(bitrate_kbps);
 CREATE INDEX IF NOT EXISTS idx_suggestions_track ON suggestions(track_id, status);
 "#,
+    // 11 (3.0 library tools): approved relinks of moved/renamed tracks (with
+    // what is needed to undo them) and the DJ's riddim review decisions.
+    r#"
+CREATE TABLE relinks (
+    id INTEGER PRIMARY KEY,
+    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    old_path TEXT NOT NULL,
+    new_path TEXT NOT NULL,
+    old_row_json TEXT NOT NULL,
+    evidence TEXT,
+    at INTEGER NOT NULL,
+    undone_at INTEGER
+);
+CREATE INDEX idx_relinks_track ON relinks(track_id);
+CREATE TABLE riddim_reviews (
+    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    riddim_key TEXT NOT NULL,
+    riddim TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('confirmed','rejected')),
+    decided_at INTEGER NOT NULL,
+    PRIMARY KEY (track_id, riddim_key)
+);
+"#,
 ];
 
 /// Highest schema version this build understands.

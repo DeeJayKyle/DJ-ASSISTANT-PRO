@@ -5,7 +5,7 @@
 //
 // Env: E2E_SHOTS=<dir> to save screenshots; E2E_KEEP=1 to keep the temp dir.
 import { spawn, execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, extname, resolve } from "node:path";
@@ -143,7 +143,7 @@ try {
     expect(l.rows.length > 0, "spectrum results stored");
   });
 
-  for (const p of ["home", "review", "analysis", "duplicates", "quality", "health", "serato", "discovery", "sets", "migrate", "settings", "sources"]) {
+  for (const p of ["home", "review", "analysis", "duplicates", "quality", "health", "serato", "discovery", "sets", "migrate", "settings", "sources", "missing", "versions", "cratemanager", "playlist", "riddims"]) {
     await step(`page renders without errors: ${p}`, async () => {
       const before = errors.length;
       await page.goto(`http://127.0.0.1:5199/#/${p}`);
@@ -153,6 +153,41 @@ try {
       await shot(`10-${p}`);
     });
   }
+
+  await step("missing tracks: a moved file is found and relinked after approval", async () => {
+    const page1 = await api("search", { query: { limit: 1, sort: "title" } });
+    const t = page1.rows[0];
+    const dest = join(music, "Moved by hand");
+    mkdirSync(dest, { recursive: true });
+    renameSync(t.path, join(dest, t.file_name));
+    await api("start_scan", {});
+    for (let i = 0; i < 300; i++) { const s = await api("scan_status"); if (s.state !== "running") break; await new Promise((r) => setTimeout(r, 100)); }
+    await page.goto("http://127.0.0.1:5199/#/missing");
+    await page.getByRole("heading", { name: "Missing tracks" }).waitFor();
+    await page.getByRole("button", { name: "Tick confident matches" }).click();
+    await shot("40-missing");
+    await page.getByRole("button", { name: /^Relink 1/ }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Relink" }).click();
+    await page.getByText(/Relinked 1 track/).waitFor();
+    const d = await api("track_detail", { id: t.id });
+    expect(d.row.path.includes("Moved by hand"), `path ${d.row.path}`);
+    expect(d.row.status === "ok", `status ${d.row.status}`);
+  });
+
+  await step("playlist to crate: pasted list is matched and becomes a crate", async () => {
+    const rows = (await api("search", { query: { limit: 3, sort: "title" } })).rows;
+    const text = rows.map((r) => `${r.artist} - ${r.title}`).join("\n") + "\nNobody - Not In This Library";
+    await page.goto("http://127.0.0.1:5199/#/playlist");
+    await page.getByLabel("Playlist text").fill(text);
+    await page.getByRole("button", { name: "Match" }).click();
+    await page.getByText(/1 missing/).waitFor();
+    await page.getByLabel("Crate name").fill("E2E playlist");
+    await shot("41-playlist");
+    await page.getByRole("button", { name: /Create crate/ }).click();
+    await page.getByText(/E2E playlist.*created/).waitFor();
+    const crates = await api("list_crates");
+    expect(crates.some((c) => c.name === "E2E playlist" && c.track_count >= 1), "crate created");
+  });
 
   await step("layout holds at small and large window sizes", async () => {
     for (const [w, h] of [[960, 600], [1280, 800], [1920, 1080], [2560, 1440]]) {

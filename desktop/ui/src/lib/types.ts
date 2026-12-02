@@ -151,7 +151,7 @@ export interface HashProgress {
 }
 
 export interface DupGroup {
-  kind: "exact" | "possible" | "alternate";
+  kind: "exact" | "possible" | "alternate" | "audio";
   key: string;
   reason: string;
   decision: string | null;

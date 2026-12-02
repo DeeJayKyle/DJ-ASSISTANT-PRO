@@ -1075,6 +1075,63 @@ impl Online for Http {
         }
     }
 
+    fn spotify_playlist(
+        &self,
+        creds: &str,
+        playlist_id: &str,
+    ) -> Result<(String, Vec<(String, String)>), String> {
+        if playlist_id.is_empty()
+            || playlist_id.len() > 64
+            || !playlist_id.chars().all(|c| c.is_ascii_alphanumeric())
+        {
+            return Err("That doesn't look like a Spotify playlist link".into());
+        }
+        let token = self.spotify_token(creds)?;
+        let gap = Duration::from_millis(120);
+        Self::throttle(&self.last_spotify, gap);
+        let base = format!("https://api.spotify.com/v1/playlists/{playlist_id}");
+        let name = self
+            .get_bearer(&base, &[("fields", "name")], &token)?
+            .and_then(|v| v["name"].as_str().map(|s| s.to_string()))
+            .ok_or_else(|| "Spotify didn't return that playlist. Spotify only lets apps read public playlists made by people, not its own editorial or personalised ones.".to_string())?;
+        let mut out = vec![];
+        let mut offset = 0usize;
+        while offset < 5000 {
+            Self::throttle(&self.last_spotify, gap);
+            let off = offset.to_string();
+            let Some(v) = self.get_bearer(
+                &format!("{base}/tracks"),
+                &[
+                    ("fields", "items(track(name,artists(name))),next"),
+                    ("limit", "100"),
+                    ("offset", &off),
+                ],
+                &token,
+            )?
+            else {
+                break;
+            };
+            let items = v["items"].as_array().cloned().unwrap_or_default();
+            for it in &items {
+                let t = &it["track"];
+                let title = t["name"].as_str().unwrap_or("").to_string();
+                let artist = t
+                    .pointer("/artists/0/name")
+                    .and_then(|a| a.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if !title.is_empty() {
+                    out.push((artist, title));
+                }
+            }
+            if items.is_empty() || v["next"].is_null() {
+                break;
+            }
+            offset += 100;
+        }
+        Ok((name, out))
+    }
+
     fn spotify_lookup(
         &self,
         creds: &str,
