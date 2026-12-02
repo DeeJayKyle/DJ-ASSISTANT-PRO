@@ -1,0 +1,15 @@
+target/
+node_modules/
+ui/dist/
+ui/dist-bridge/
+src-tauri/gen/
+src-tauri/resources/worker/djworker/
+worker/build/
+worker/dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+bench-out/
+ui/dist-bridge
+src-tauri/resources/ffmpeg/*
+!src-tauri/resources/ffmpeg/README.txt

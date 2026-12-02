@@ -1,0 +1,52 @@
+# Publishes a DJ Assistant Next release from a finished, green "Desktop Next"
+# CI run. Run by hand only (Actions → Desktop Next release → Run workflow),
+# after the owner has approved the release. The tag points at the exact commit
+# the installer was built from.
+name: Desktop Next release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id: { description: "Green Desktop Next CI run id to publish", required: true }
+      tag: { description: "Tag, e.g. v3.0.0-alpha.1", required: true }
+      prerelease: { description: "Mark as pre-release", type: boolean, default: false }
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the CI run
+        id: run
+        env: { GH_TOKEN: "${{ github.token }}", RUN: "${{ inputs.run_id }}" }
+        run: |
+          set -euo pipefail
+          j=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN")
+          name=$(jq -r .name <<<"$j"); concl=$(jq -r .conclusion <<<"$j"); sha=$(jq -r .head_sha <<<"$j")
+          [ "$name" = "Desktop Next" ] || { echo "run $RUN is '$name', not Desktop Next"; exit 1; }
+          [ "$concl" = "success" ] || { echo "run $RUN did not succeed ($concl)"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with: { name: dj-assistant-next-windows-unsigned, path: dist, run-id: "${{ inputs.run_id }}", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: bundled-third-party-source, path: dist, run-id: "${{ inputs.run_id }}", github-token: "${{ github.token }}" }
+      - name: Publish
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          TAG: "${{ inputs.tag }}"
+          SHA: "${{ steps.run.outputs.sha }}"
+          PRE: "${{ inputs.prerelease }}"
+        run: |
+          set -euo pipefail
+          notes="desktop/docs/release-notes/$TAG.md"
+          [ -f "$notes" ] || { echo "missing $notes"; exit 1; }
+          ls -la dist
+          ls dist/*.exe dist/ffmpeg-source-*.tar.gz dist/mutagen-*.tar.gz >/dev/null
+          (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          flags=(--title "DJ Assistant Next ${TAG#v}" --notes-file "$notes" --target "$SHA")
+          if [ "$PRE" = "true" ]; then flags+=(--prerelease); else flags+=(--latest); fi
+          gh release create "$TAG" "${flags[@]}" dist/*
