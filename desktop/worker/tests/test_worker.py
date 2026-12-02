@@ -18,6 +18,7 @@ def run_worker(lines, env_extra=None, no_ffmpeg=False):
     env = dict(os.environ, PYTHONPATH=ROOT, DJWORKER_TEST="1")
     if no_ffmpeg:
         env["PATH"] = ""
+        env.pop("DJ_FFMPEG", None)
     env.update(env_extra or {})
     p = subprocess.run([sys.executable, "-m", "djworker"], input="\n".join(lines) + "\n",
                        capture_output=True, text=True, env=env, timeout=120)
@@ -85,8 +86,9 @@ def test_spectrum_tells_band_limited_from_full_band(tmp_path, no_ffmpeg):
     assert 15000 < b["cutoff_hz"] < 16800, b
     assert b["cliff_db"] > 20 and b["confidence"] > 0.5
     assert len(a["bands_db"]) == 24
-    # Without FFmpeg on PATH the worker falls back to Python's WAV reader.
-    assert a["decoder"] == ("wave" if no_ffmpeg or shutil.which("ffmpeg") is None else "ffmpeg")
+    # Without FFmpeg (DJ_FFMPEG or PATH) the worker falls back to Python's WAV reader.
+    have = os.path.isfile(os.environ.get("DJ_FFMPEG", "")) or shutil.which("ffmpeg") is not None
+    assert a["decoder"] == ("ffmpeg" if have and not no_ffmpeg else "wave")
 
 
 def test_spectrum_errors_on_silence_and_short_files(tmp_path):

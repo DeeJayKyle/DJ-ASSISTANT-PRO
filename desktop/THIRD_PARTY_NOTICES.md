@@ -8,7 +8,8 @@ dependency list with licences is in `docs/DEPENDENCIES.md` and the lock files
 - Symphonia (MPL-2.0) — source: https://github.com/pdeljanov/Symphonia
 - Inter font (SIL Open Font License 1.1).
 - NumPy (BSD-3-Clause).
-- FFmpeg (LGPL-2.1-or-later; an LGPL build without GPL or non-free parts) —
+- FFmpeg (LGPL; the bundled build is LGPL-3.0-or-later, with no GPL or
+  non-free parts; `ffmpeg\BUILD.txt` states the exact licence) —
   bundled as a separate program, `ffmpeg\ffmpeg.exe`, used only to read audio.
   Its licence is `ffmpeg\LICENSE.txt` and `ffmpeg\BUILD.txt` names the exact
   build and source commit. The matching source is attached to each GitHub
