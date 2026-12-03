@@ -89,7 +89,8 @@ try {
 
   await step("library lists, searches and filters tracks", async () => {
     await goTo("library");
-    await page.locator(".libtable .tr").first().waitFor();
+    // the first read can wait behind the automatic analysis that follows the scan
+    await page.locator(".libtable .tr").first().waitFor({ timeout: 30000 });
     await page.getByPlaceholder("Search your library (title, artist, etc.)").fill("House");
     await page.waitForTimeout(500);
     expect((await page.locator(".libtable .tr").count()) > 0, "rows shown");
