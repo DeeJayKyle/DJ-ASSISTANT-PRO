@@ -912,7 +912,7 @@ dependencies = [
 
 [[package]]
 name = "dj-assistant-next"
-version = "3.0.0-alpha.2"
+version = "3.0.0-alpha.3"
 dependencies = [
  "dj-core",
  "dj-online",
@@ -928,7 +928,7 @@ dependencies = [
 
 [[package]]
 name = "dj-core"
-version = "3.0.0-alpha.2"
+version = "3.0.0-alpha.3"
 dependencies = [
  "blake3",
  "crossbeam-channel",
@@ -952,7 +952,7 @@ dependencies = [
 
 [[package]]
 name = "dj-devbridge"
-version = "3.0.0-alpha.2"
+version = "3.0.0-alpha.3"
 dependencies = [
  "dj-core",
  "dj-online",
@@ -962,7 +962,7 @@ dependencies = [
 
 [[package]]
 name = "dj-online"
-version = "3.0.0-alpha.2"
+version = "3.0.0-alpha.3"
 dependencies = [
  "dj-core",
  "serde",
