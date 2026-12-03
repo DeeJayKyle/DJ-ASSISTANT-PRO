@@ -4,6 +4,7 @@
 mod common;
 use common::*;
 use serde_json::{json, Value};
+use std::path::Path;
 
 fn id_of(app: &dj_core::App, file: &str) -> i64 {
     find(
@@ -53,7 +54,7 @@ fn moved_track_is_relinked_keeping_crates_and_edits_then_undone() {
     assert_eq!(item["crates"], 1);
     assert_eq!(item["has_edits"], true);
     let best = &item["candidates"][0];
-    assert_eq!(best["path"].as_str().unwrap(), new.to_str().unwrap());
+    assert_eq!(Path::new(best["path"].as_str().unwrap()), new.as_path());
     assert_eq!(best["confidence"], "high");
     assert!(best["reasons"].to_string().contains("Same file size"));
     // The identical copy elsewhere is offered too, but flagged as an older copy.
@@ -78,7 +79,7 @@ fn moved_track_is_relinked_keeping_crates_and_edits_then_undone() {
     assert_eq!(res["relinked"].as_array().unwrap().len(), 1);
     // Same entry (id), new place, crates and edits kept, nothing duplicated.
     let d = call(&app, "track_detail", json!({"id": id}));
-    assert_eq!(d["row"]["path"].as_str().unwrap(), new.to_str().unwrap());
+    assert_eq!(Path::new(d["row"]["path"].as_str().unwrap()), new.as_path());
     assert_eq!(d["row"]["status"], "ok");
     assert_eq!(d["row"]["energy"], 9);
     assert_eq!(search(&app, json!({"crate_id": c["id"]}))["total"], 1);
@@ -93,7 +94,7 @@ fn moved_track_is_relinked_keeping_crates_and_edits_then_undone() {
     let rid = h[0]["id"].clone();
     call(&app, "relink_undo", json!({"id": rid}));
     let d = call(&app, "track_detail", json!({"id": id}));
-    assert_eq!(d["row"]["path"].as_str().unwrap(), old.to_str().unwrap());
+    assert_eq!(Path::new(d["row"]["path"].as_str().unwrap()), old.as_path());
     assert_eq!(d["row"]["status"], "missing");
     assert!(app.dispatch("relink_undo", json!({"id": rid})).is_err());
 }
