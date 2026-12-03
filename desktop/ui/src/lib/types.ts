@@ -242,7 +242,7 @@ export interface Settings {
   ai_provider: "off" | "claude" | "local";
   auto_prep: boolean;
   auto_fix_min: number;
-  ui_prefs: import("./prefs").UiPrefs;
+  ui_prefs: Record<string, unknown>;
 }
 
 export interface AiPending {

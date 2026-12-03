@@ -130,6 +130,7 @@ impl App {
             "theme": db::get_setting(&conn, "theme")?.unwrap_or_else(|| "dark".into()),
             "privacy_acknowledged": flag(&conn, "privacy_acknowledged", false)?,
             "sync_to_files": flag(&conn, "sync_to_files", true)?,
+            "allow_file_changes": flag(&conn, "allow_file_changes", false)?,
             "write_backups": flag(&conn, "write_backups", false)?,
             "watch_enabled": flag(&conn, "watch_enabled", false)?,
             "auto_update": flag(&conn, "auto_update", true)?,
@@ -143,6 +144,7 @@ impl App {
             "energy_analysis": flag(&conn, "energy_analysis", true)?,
             "energy_to_comment": flag(&conn, "energy_to_comment", false)?,
             "serato_dir": db::get_setting(&conn, "serato_dir")?.unwrap_or_default(),
+            "folder_crates": db::get_setting(&conn, "folder_crates")?.and_then(|v| serde_json::from_str::<Vec<i64>>(&v).ok()).unwrap_or_default(),
             "ui_prefs": prefs,
             "limits": limits,
         }))
@@ -171,6 +173,10 @@ impl App {
             "serato_dir" => db::set_setting(&conn, key, s.trim())?,
             "accent" => choice(&["mint", "cyan", "violet", "amber", "rose"], "accent must be mint, cyan, violet, amber or rose")?,
             "key_notation" => choice(&["camelot", "musical"], "key notation must be camelot or musical")?,
+            "folder_crates" => {
+                let ids: Vec<i64> = serde_json::from_value(value.clone()).map_err(|_| Error::Invalid("folder_crates must be a list of crate ids".into()))?;
+                db::set_setting(&conn, key, &serde_json::to_string(&ids)?)?;
+            }
             "ui_prefs" => {
                 if !value.is_object() {
                     return invalid("ui_prefs must be an object");
@@ -344,8 +350,50 @@ impl App {
             }
             "serato_backups" => json!(self.backups().list(None)),
             "serato_backup_now" => {
-                let lib = self.serato_lib(dir()?)?;
-                json!(self.backups().create(&lib.dir, "Backed up by you")?)
+                let dirs = match dir()? {
+                    Some(d) => vec![PathBuf::from(d)],
+                    None => self.serato_dirs(),
+                };
+                if dirs.is_empty() {
+                    return invalid("No _Serato_ folder found.");
+                }
+                let mut made = vec![];
+                for d in dirs {
+                    made.push(self.backups().create(&d, "Backed up by hand")?);
+                }
+                json!(made)
+            }
+            "serato_save_virtual" => self.save_virtual_crates(arg(a, "crate_ids")?)?,
+            "home_summary" => self.home_summary()?,
+            "search_ids" => {
+                let q: crate::library::TrackQuery = arg(a, "query")?;
+                json!(crate::library::track_ids(&lock(&self.conn), &q, 5_000_000)?)
+            }
+            "account_empty" => {
+                if self.busy() {
+                    return Err(Error::Busy("a scan, analysis or copy is still running in this account; wait for it to finish or cancel it first".into()));
+                }
+                let conn = lock(&self.conn);
+                let tables: Vec<String> = conn
+                    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND sql NOT LIKE 'CREATE VIRTUAL%'")?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<std::result::Result<_, _>>()?;
+                conn.execute_batch("PRAGMA foreign_keys=OFF; BEGIN;")?;
+                let mut res = Ok(());
+                for t in &tables {
+                    if let Err(e) = conn.execute(&format!("DELETE FROM \"{}\"", t.replace('"', "")), []) {
+                        res = Err(e);
+                        break;
+                    }
+                }
+                match res {
+                    Ok(()) => conn.execute_batch("COMMIT; PRAGMA foreign_keys=ON;")?,
+                    Err(e) => {
+                        let _ = conn.execute_batch("ROLLBACK; PRAGMA foreign_keys=ON;");
+                        return Err(e.into());
+                    }
+                }
+                json!({"ok": true})
             }
             "serato_restore" => {
                 let file: String = arg(a, "file")?;
@@ -446,6 +494,101 @@ impl App {
             // ---------- music dropped onto the window ----------
             "import_music" => json!({"message": self.import_music(&arg::<Vec<String>>(a, "paths")?)?}),
             _ => return Ok(None),
+        }))
+    }
+
+    /// Smart crates → Save to Serato: each chosen crate (and everything inside
+    /// it) becomes a Serato crate of the same name, nested with "%%". A Serato
+    /// crate of that name is replaced. One backup covers the whole save.
+    fn save_virtual_crates(&self, ids: Option<Vec<i64>>) -> Result<Value> {
+        let lib = self.serato_lib(None)?;
+        let conn = lock(&self.conn);
+        let all = crate::crates::list(&conn)?;
+        let mut pick: Vec<i64> = match ids {
+            Some(v) => v,
+            None => all.iter().map(|c| c.id).collect(),
+        };
+        let mut i = 0;
+        while i < pick.len() {
+            let cur = pick[i];
+            for c in all.iter().filter(|c| c.parent_id == Some(cur)) {
+                if !pick.contains(&c.id) {
+                    pick.push(c.id);
+                }
+            }
+            i += 1;
+        }
+        let chain = |id: i64| -> String {
+            let mut names = vec![];
+            let mut cur = all.iter().find(|c| c.id == id);
+            let mut guard = 0;
+            while let Some(c) = cur {
+                names.push(serato_crates::crate_file_name(&c.name));
+                guard += 1;
+                if guard > 32 {
+                    break;
+                }
+                cur = c.parent_id.and_then(|p| all.iter().find(|x| x.id == p));
+            }
+            names.reverse();
+            names.join("%%")
+        };
+        let mut jobs = vec![];
+        for id in &pick {
+            let c = match all.iter().find(|c| c.id == *id) {
+                Some(c) => c,
+                None => continue,
+            };
+            let q = crate::library::TrackQuery { crate_id: Some(*id), ..Default::default() };
+            let tids = crate::library::track_ids(&conn, &q, i64::MAX)?;
+            let mut st = conn.prepare_cached("SELECT path FROM tracks WHERE id=?1 AND presence='present'")?;
+            let mut paths = vec![];
+            for t in tids {
+                if let Ok(p) = st.query_row([t], |r| r.get::<_, String>(0)) {
+                    paths.push(p);
+                }
+            }
+            jobs.push((c.name.clone(), chain(*id), paths));
+        }
+        drop(conn);
+        let (written, other) = lib.batch("Save crates from the app", || {
+            let mut written = vec![];
+            let mut other = 0;
+            for (crate_name, name, paths) in &jobs {
+                let (n, o) = lib.save(name, paths)?;
+                other += o;
+                written.push(json!({"crate": crate_name, "serato": name, "tracks": n}));
+            }
+            Ok((written, other))
+        })?;
+        Ok(json!({
+            "written": written,
+            "skipped_other_drive": other,
+            "note": if other == 0 { "Start Serato to see the crates.".to_string() } else { format!("{other} track(s) are on another drive; they belong in that drive's own _Serato_ folder.") },
+        }))
+    }
+
+    /// The numbers on the Home tiles that other commands don't give.
+    fn home_summary(&self) -> Result<Value> {
+        let conn = lock(&self.conn);
+        let checked: i64 = conn.query_row("SELECT COUNT(*) FROM catalog_checked", [], |r| r.get(0)).unwrap_or(0);
+        let serato_queued = file_sync::serato_queued(&conn).unwrap_or(0);
+        let templates: Vec<String> = serato_tree::saved(&conn).map(|m| m.keys().cloned().collect()).unwrap_or_default();
+        drop(conn);
+        let dir = self.serato_dirs().into_iter().next();
+        let crates = dir
+            .as_ref()
+            .map(|d| SeratoLib::new(d.clone(), None).crates().map(|c| c.len()).unwrap_or(0))
+            .unwrap_or(0);
+        let backups = self.backups().list(None);
+        Ok(json!({
+            "checked": checked,
+            "serato_dir": dir.map(|d| d.to_string_lossy().to_string()),
+            "serato_crates": crates,
+            "backups": backups.len(),
+            "latest_backup": backups.first().map(|b| b.at),
+            "serato_queued": serato_queued,
+            "templates": templates,
         }))
     }
 

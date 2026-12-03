@@ -779,9 +779,13 @@ impl App {
                 if !arg::<Option<bool>>(a, "approved")?.unwrap_or(false) {
                     return invalid("changes must be explicitly approved");
                 }
-                let plan = lock(&self.write_previews)
+                let mut plan = lock(&self.write_previews)
                     .remove(&t)
                     .ok_or_else(|| Error::Invalid("preview again first".into()))?;
+                // the files the DJ left ticked in the preview
+                if let Some(only) = arg::<Option<Vec<i64>>>(a, "only")? {
+                    plan.retain(|pc| only.contains(&pc.track_id));
+                }
                 let res = safe_write::apply(&lock(&self.conn), &self.data_dir(), &plan)?;
                 // re-read changed files so the catalogue shows the new tags
                 let roots: Vec<i64> = {

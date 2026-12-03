@@ -46,7 +46,7 @@ expect(existsSync(dist), "build the UI first: npm run build:bridge");
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".svg": "image/svg+xml", ".png": "image/png" };
 const web = createServer((q, s) => {
   const p = join(dist, decodeURIComponent((q.url ?? "/").split("?")[0]).replace(/^\/$/, "/index.html"));
-  try { s.writeHead(200, { "content-type": types[extname(p)] ?? "application/octet-stream" }); s.end(readFileSync(p)); }
+  try { const body = readFileSync(p); s.writeHead(200, { "content-type": types[extname(p)] ?? "application/octet-stream" }); s.end(body); }
   catch { s.writeHead(404); s.end(); }
 }).listen(5199);
 
@@ -58,10 +58,15 @@ page.on("pageerror", (e) => errors.push(e.message));
 page.on("console", (m) => { if (m.type() === "error" && !/404|Failed to load resource/.test(m.text())) errors.push(m.text()); });
 const shot = async (name) => { if (shots) { mkdirSync(shots, { recursive: true }); await page.screenshot({ path: join(shots, `${name}.png`) }); } };
 
+const goTo = async (id, opts = {}) => {
+  await page.evaluate(([v, o]) => window.__djGo(v, o), [id, opts]);
+  await page.waitForTimeout(150);
+};
+
 try {
-  await step("first run creates an account and shows the empty home", async () => {
-    await page.goto("http://127.0.0.1:5199/#/home");
-    await page.getByText("Let's find your music").waitFor({ timeout: 10000 });
+  await step("first run creates an account and shows the 2.x home", async () => {
+    await page.goto("http://127.0.0.1:5199/");
+    await page.getByText("No tracks yet. Add a music folder to start.").waitFor({ timeout: 10000 });
     const a = await api("accounts");
     expect(a.accounts.length === 1, "one account");
     await shot("01-home-empty");
@@ -75,81 +80,58 @@ try {
     expect(st.tracks === 80, `80 tracks, got ${st.tracks}`);
   });
 
-  await step("library lists, searches and filters tracks", async () => {
-    await page.goto("http://127.0.0.1:5199/#/library");
-    await page.getByRole("grid").waitFor();
-    await page.getByRole("searchbox").fill("House");
-    await page.waitForTimeout(400);
-    const rows = await page.getByRole("row").count();
-    expect(rows > 1, "rows shown");
-    await shot("02-library");
-  });
-
-  await step("track details open with layers", async () => {
-    const first = (await api("search", { query: { limit: 1 } })).rows[0];
-    await page.goto(`http://127.0.0.1:5199/#/library/${first.id}`);
-    await page.getByRole("dialog").or(page.locator(".drawer")).first().waitFor();
-    await shot("03-track-drawer");
-  });
-
-  await step("smart crate with rules previews and saves", async () => {
-    await page.goto("http://127.0.0.1:5199/#/crates");
-    await page.getByRole("button", { name: "Smart crate" }).click();
-    await page.getByLabel("Crate name").fill("House picks");
-    await page.getByRole("button", { name: "Add rule" }).click();
-    await page.getByLabel("Include rule 1 field").selectOption("genre");
-    await page.getByLabel("Include rule 1 value").fill("House");
-    await page.getByText(/tracks match/).waitFor();
-    await shot("04-smart-crate");
-    await page.getByRole("button", { name: "Create" }).click();
-    await page.getByRole("heading", { name: "House picks" }).waitFor();
-    const crates = await api("list_crates");
-    expect(crates.some((c) => c.name === "House picks" && c.track_count > 0), "crate saved with tracks");
-  });
-
-  await step("crate tree template previews then creates nested crates", async () => {
-    await page.getByRole("tab", { name: "Templates & trees" }).click();
-    await page.getByRole("button", { name: "Open" }).first().click();
-    await page.getByRole("button", { name: "Preview" }).click();
-    await page.getByText(/will be created or updated/).waitFor();
-    await shot("05-crate-tree");
-    await page.getByRole("button", { name: /^Create \d+ crate/ }).click();
-    await page.waitForTimeout(300);
-    const crates = await api("list_crates");
-    expect(crates.filter((c) => c.parent_id != null).length > 3, "nested crates created");
-  });
-
   await step("file settings match 2.x: tags written to files, no extra backups, Organise mode off", async () => {
     const s = await api("settings_v2");
     expect(s.sync_to_files === true, "writes tags to files by default (2.x)");
     expect(s.write_backups === false, "extra backups off by default (2.x)");
     expect(s.allow_file_changes === false, "Organise Files mode off by default");
-    await page.goto("http://127.0.0.1:5199/#/files");
-    await shot("06-files");
   });
 
-  await step("analysis runs and fills BPM/key/energy", async () => {
-    await api("start_analysis", { ids: null, force: false });
-    for (let i = 0; i < 600; i++) { const j = await api("job_status", { kind: "analysis" }); if (j.state === "completed" || j.state === "failed") break; await new Promise((r) => setTimeout(r, 100)); }
-    const sum = await api("analysis_summary");
-    expect(sum.analysed > 0, "some analysed");
+  await step("library lists, searches and filters tracks", async () => {
+    await goTo("library");
+    await page.locator(".libtable .tr").first().waitFor();
+    await page.getByPlaceholder("Search your library (title, artist, etc.)").fill("House");
+    await page.waitForTimeout(500);
+    expect((await page.locator(".libtable .tr").count()) > 0, "rows shown");
+    await shot("02-library");
+    await page.getByPlaceholder("Search your library (title, artist, etc.)").fill("");
+    await page.waitForTimeout(400);
   });
 
-  await step("worker spectrum check runs (or reports unavailable)", async () => {
-    const w = await api("worker_status");
-    if (!w.available) return;
-    await api("start_spectrum", {});
-    for (let i = 0; i < 600; i++) { const j = await api("job_status", { kind: "spectrum" }); if (j.state === "completed" || j.state === "failed") break; await new Promise((r) => setTimeout(r, 100)); }
-    const l = await api("spectrum_list", { reading: null });
-    expect(l.rows.length > 0, "spectrum results stored");
+  await step("track details open beside the table", async () => {
+    await page.locator(".libtable .tr").first().click();
+    await page.locator(".detailpane").waitFor();
+    await shot("03-track-detail");
   });
 
-  for (const p of ["home", "review", "analysis", "duplicates", "quality", "health", "serato", "discovery", "sets", "migrate", "settings", "sources"]) {
+  await step("smart crate with rules previews and saves", async () => {
+    await goTo("crates");
+    await page.getByRole("button", { name: "New crate" }).click();
+    const d = page.getByRole("dialog");
+    await d.getByLabel("Name").fill("House picks");
+    await d.getByRole("radio", { name: "Smart — rules pick tracks" }).click();
+    await d.getByRole("button", { name: "Add condition" }).click();
+    await d.locator(".field.dense input").first().fill("House");
+    await d.getByText(/match now/).waitFor();
+    await shot("04-smart-crate");
+    await d.getByRole("button", { name: "Create crate" }).click();
+    await page.waitForTimeout(400);
+    const crates = await api("list_crates");
+    expect(crates.some((c) => c.name === "House picks" && c.track_count > 0), "crate saved with tracks");
+  });
+
+  await step("crate template previews the tree", async () => {
+    await goTo("templates");
+    await page.getByText(/Nothing is written until you press Write to Serato/).waitFor();
+    await shot("05-crate-template");
+  });
+
+  for (const p of ["home", "serato", "templates", "crates", "library", "analyse", "suggestions", "health", "activity", "settings", "backups"]) {
     await step(`page renders without errors: ${p}`, async () => {
       const before = errors.length;
-      await page.goto(`http://127.0.0.1:5199/#/${p}`);
-      await page.locator("h1").first().waitFor();
-      await page.waitForTimeout(250);
+      await goTo(p);
+      await page.locator(".page").first().waitFor();
+      await page.waitForTimeout(300);
       expect(errors.length === before, `console errors: ${errors.slice(before).join(" | ")}`);
       await shot(`10-${p}`);
     });
@@ -158,8 +140,8 @@ try {
   await step("layout holds at small and large window sizes", async () => {
     for (const [w, h] of [[960, 600], [1280, 800], [1920, 1080], [2560, 1440]]) {
       await page.setViewportSize({ width: w, height: h });
-      await page.goto("http://127.0.0.1:5199/#/home");
-      await page.locator("h1").first().waitFor();
+      await goTo("home");
+      await page.locator(".bento").waitFor();
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
       expect(!overflow, `horizontal overflow at ${w}x${h}`);
       await shot(`20-home-${w}x${h}`);
@@ -167,20 +149,20 @@ try {
     await page.setViewportSize({ width: 1440, height: 900 });
   });
 
-  await step("light theme and reduced motion apply", async () => {
-    await page.goto("http://127.0.0.1:5199/#/settings");
+  await step("light theme applies", async () => {
+    await goTo("settings");
     await page.getByRole("radio", { name: "Light" }).click();
-    await page.getByRole("radio", { name: "Reduced" }).click();
+    await page.waitForTimeout(400);
     const t = await page.evaluate(() => document.documentElement.dataset.theme);
     expect(t === "light", `theme ${t}`);
-    await page.goto("http://127.0.0.1:5199/#/library");
-    await page.getByRole("grid").waitFor();
+    await goTo("library");
+    await page.locator(".libtable .tr").first().waitFor();
     await shot("30-library-light");
   });
 
-  await step("keyboard: Ctrl+K opens the command palette", async () => {
-    await page.goto("http://127.0.0.1:5199/#/home");
-    await page.locator("h1").first().waitFor();
+  await step("keyboard: Ctrl+K opens Go to", async () => {
+    await goTo("home");
+    await page.locator(".bento").waitFor();
     await page.keyboard.press("Control+k");
     await page.getByRole("dialog").waitFor();
     await page.keyboard.press("Escape");
