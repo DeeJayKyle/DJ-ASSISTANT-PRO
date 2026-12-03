@@ -119,11 +119,12 @@ try {
     expect(crates.filter((c) => c.parent_id != null).length > 3, "nested crates created");
   });
 
-  await step("file changes are off by default and previews can't be applied", async () => {
-    const s = await api("get_settings");
-    expect(s.allow_file_changes === false, "read-only by default");
+  await step("file settings match 2.x: tags written to files, no extra backups, Organise mode off", async () => {
+    const s = await api("settings_v2");
+    expect(s.sync_to_files === true, "writes tags to files by default (2.x)");
+    expect(s.write_backups === false, "extra backups off by default (2.x)");
+    expect(s.allow_file_changes === false, "Organise Files mode off by default");
     await page.goto("http://127.0.0.1:5199/#/files");
-    await page.getByText("Music files are read-only").waitFor();
     await shot("06-files");
   });
 
