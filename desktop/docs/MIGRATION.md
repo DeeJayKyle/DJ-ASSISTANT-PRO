@@ -1,8 +1,17 @@
 # Moving from DJ Assistant 2.x
 
-The rebuild installs as a **separate app** ("DJ Assistant Next", data folder
-`%APPDATA%\com.deejaykyle.djassistant.next`). DJ Assistant 2.x and its data in
-`%APPDATA%\com.deejaykyle.djassistant` keep working and are never changed.
+Version 3 **updates 2.x in place** (same app, install folder and shortcuts).
+On the first start it takes over the 2.x library automatically
+(`migrate2x::take_over`): every 2.x account becomes an account with the same
+id and name, **settings kept as they were**, each copy verified row by row,
+and the account last used in 2.x opens. It runs once (recorded in
+`v3\upgraded-from-2x.json`), or again on the next start if nothing could be
+brought over. The 2.x data in `%APPDATA%\com.deejaykyle.djassistant` is only
+read; version 3 keeps its catalogues in the `v3` folder inside it.
+
+The **Import from 2.x** page below is still there to bring a 2.x catalogue in
+again by hand (for example from another computer); that path makes a new
+account and starts file changes, online services and AI switched off.
 
 ## Steps (Import from 2.x page)
 

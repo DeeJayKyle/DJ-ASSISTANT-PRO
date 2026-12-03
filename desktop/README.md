@@ -1,9 +1,9 @@
-# DJ Assistant Next (3.0 rebuild, preview)
+# DJ Assistant 3 (rebuild)
 
 A local-first Windows app for DJs: library, crates, analysis, reviewable
-suggestions, duplicates, quality clues, safe file changes, read-only Serato
-import and migration from DJ Assistant 2.x. **Not released.** It installs next
-to 2.x under its own name and data folder and never touches 2.x's data.
+suggestions, duplicates, quality clues, safe file changes and read-only Serato
+import. It is the update to DJ Assistant 2.x: it installs over 2.x in place and
+brings the 2.x library over on first start (2.x data is only read).
 
 - Shell: Tauri 2 (Rust) — the only part that touches the database or files.
 - Core: `crates/dj-core` (SQLite catalogue, scanner, analysis, crates, rules,

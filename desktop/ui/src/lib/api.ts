@@ -76,6 +76,21 @@ export async function openUrl(url: string): Promise<void> {
   } else window.open(url, "_blank", "noopener");
 }
 
+export interface UpdateInfo { available: boolean; version?: string; current?: string; notes?: string | null }
+
+/** Ask the update channel (signed latest.json, same as 2.x) for a newer version. */
+export async function checkForUpdate(): Promise<UpdateInfo> {
+  if (!isDesktop()) return { available: false };
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<UpdateInfo>("update_check");
+}
+
+/** Download, verify and install the update; the app restarts into it. */
+export async function installUpdate(): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("update_install");
+}
+
 /** Show a file in Explorer (read-only). */
 export async function reveal(path: string): Promise<void> {
   if (!isDesktop()) return;

@@ -132,6 +132,12 @@ jobs:
         run: |
           npm ci
           npx tauri build --bundles nsis
+      - name: Installer updates DJ Assistant 2.7.0 in place (library kept)
+        run: |
+          cargo build -q -p dj-core --example seed_2x
+          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          $ver = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          ./scripts/test-upgrade-from-2x.ps1 -Setup $setup.FullName -Version $ver -Seed (Resolve-Path target/debug/examples/seed_2x.exe).Path
       - uses: actions/upload-artifact@v4
         with:
           name: dj-assistant-next-windows-unsigned

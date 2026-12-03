@@ -152,13 +152,25 @@ impl Session {
     /// Create an account whose catalogue starts as a copy of `src` (a
     /// verified, staged SQLite file), then open it. Used by the 2.x import.
     pub fn create_from_file(&self, name: &str, src: &Path) -> Result<Account> {
+        self.create_from_file_as(None, name, src)
+    }
+
+    /// As [`create_from_file`], keeping a given account id (the 2.x id when
+    /// taking over a 2.x library, so the layout matches).
+    pub fn create_from_file_as(&self, want_id: Option<&str>, name: &str, src: &Path) -> Result<Account> {
         let name = clean_name(name)?;
         self.ensure_idle()?;
         let mut book = lock(&self.book);
         if book.accounts.iter().any(|a| a.name.to_lowercase() == name.to_lowercase()) {
             return invalid(format!("there is already an account called “{name}”"));
         }
-        let id = crate::scanner::new_uid(&name)[..12].to_string();
+        let id = match want_id {
+            Some(w) if !w.is_empty()
+                && w.len() <= 40
+                && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                && !book.accounts.iter().any(|a| a.id == w) => w.to_string(),
+            _ => crate::scanner::new_uid(&name)[..12].to_string(),
+        };
         let dest = self.catalogue_path(&id);
         if dest.exists() {
             return invalid("an account folder with that id already exists; try again");
@@ -364,6 +376,8 @@ impl Session {
                     None => Ok(json!({"dir": null, "catalogues": [], "history": crate::migrate2x::history(self)})),
                 }
             }
+            "upgrade_report" => Ok(crate::migrate2x::upgrade_report(self)),
+            "upgrade_report_seen" => crate::migrate2x::upgrade_report_seen(self),
             "migration_dry_run" => crate::migrate2x::dry_run(self, Path::new(&arg::<String>(&args, "path")?)),
             "migration_import" => {
                 if !arg::<Option<bool>>(&args, "approved")?.unwrap_or(false) {
