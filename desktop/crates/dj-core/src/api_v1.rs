@@ -33,7 +33,7 @@ impl App {
     }
 
     /// Resolve a list of tracks from `ids`, `crate_id`, `set_id` or `query`.
-    fn resolve_ids(&self, a: &Value) -> Result<Vec<i64>> {
+    pub(crate) fn resolve_ids(&self, a: &Value) -> Result<Vec<i64>> {
         let conn = lock(&self.conn);
         if let Some(ids) = arg::<Option<Vec<i64>>>(a, "ids")? {
             return Ok(ids);
@@ -58,7 +58,7 @@ impl App {
         invalid("no tracks given")
     }
 
-    fn start_job<F>(&self, kind: &str, f: F) -> Result<Value>
+    pub(crate) fn start_job<F>(&self, kind: &str, f: F) -> Result<Value>
     where
         F: FnOnce(&crate::scanner::ScanControl, &crate::jobs::Progress) -> Result<()>
             + Send

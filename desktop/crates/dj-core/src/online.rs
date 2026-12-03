@@ -111,6 +111,16 @@ pub trait Online: Send + Sync {
     ) -> Result<Vec<CatalogMatch>, String> {
         Err("Spotify lookups are not available in this build".into())
     }
+    /// The (artist, title) of each track in a Spotify playlist, using the
+    /// same client-credentials app. Only playlists Spotify lets apps read
+    /// (public playlists made by people) can be fetched.
+    fn spotify_playlist(
+        &self,
+        _creds: &str,
+        _playlist_id: &str,
+    ) -> Result<(String, Vec<(String, String)>), String> {
+        Err("Spotify playlists are not available in this build".into())
+    }
     /// GetSongBPM API (free key): tempo and musical key.
     fn getsongbpm_lookup(
         &self,

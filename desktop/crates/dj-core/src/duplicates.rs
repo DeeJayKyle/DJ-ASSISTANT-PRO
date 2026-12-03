@@ -5,6 +5,7 @@
 //!   durations within a tolerance. Needs the DJ's review.
 //! * `alternate`: same normalised artist + title but different version labels
 //!   (remix, live, clean, radio edit, ...). Likely intentional.
+//! * `audio`: analysis fingerprints match although names/tags differ.
 //!
 //! Nothing here deletes, merges or modifies files.
 use crate::db::now_ms;
@@ -263,6 +264,26 @@ pub fn find_groups(conn: &Connection, max_groups: usize) -> Result<Vec<DupGroup>
             });
         }
     }
+    // Same audio, different names/tags (needs analysis fingerprints).
+    if groups.len() < max_groups {
+        let known: Vec<Vec<i64>> = groups
+            .iter()
+            .map(|g| g.tracks.iter().map(|t| t.id).collect())
+            .collect();
+        for (ids, sim) in crate::dupe_review::audio_groups(conn, &known, max_groups - groups.len())? {
+            let key = group_key("audio", &ids);
+            groups.push(DupGroup {
+                kind: "audio".into(),
+                reason: format!(
+                    "Audio fingerprints match ({:.0}% or more) although the names or tags differ. Listen before deciding: this can also be a re-release or a very similar edit.",
+                    sim * 100.0
+                ),
+                decision: dec.get(&key).cloned(),
+                key,
+                tracks: rows_by_ids(conn, &ids)?,
+            });
+        }
+    }
     Ok(groups)
 }
 
@@ -270,7 +291,8 @@ pub fn set_decision(conn: &Connection, key: &str, decision: Option<&str>) -> Res
     if key.len() > 4000
         || !(key.starts_with("exact:")
             || key.starts_with("possible:")
-            || key.starts_with("alternate:"))
+            || key.starts_with("alternate:")
+            || key.starts_with("audio:"))
     {
         return invalid("invalid group key");
     }

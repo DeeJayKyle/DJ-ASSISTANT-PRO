@@ -238,6 +238,179 @@ pub fn file_url(path: &str) -> String {
     out
 }
 
+/// One rekordbox COLLECTION entry. `location` points the entry at another
+/// copy of the file (a USB pack); without it, missing tracks are left out.
+fn track_line(conn: &Connection, tid: i64, n: usize, location: Option<&str>) -> Option<String> {
+    let row = conn.query_row(
+        "SELECT t.path, COALESCE(u.title, t.title, t.file_name), COALESCE(u.artist, t.artist), COALESCE(u.album, t.album), COALESCE(u.genre, t.genre),
+                COALESCE(u.year, t.year), COALESCE(u.bpm, t.bpm_tag, a.bpm), keynorm(COALESCE(u.musical_key, t.key_tag, a.camelot)), u.rating, t.duration_ms,
+                t.file_size, t.bitrate_kbps, t.sample_rate, t.format, u.notes, t.presence
+         FROM tracks t LEFT JOIN track_user u ON u.track_id=t.id LEFT JOIN analysis a ON a.track_id=t.id WHERE t.id=?1",
+        params![tid],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?, r.get::<_, Option<i64>>(5)?, r.get::<_, Option<f64>>(6)?, r.get::<_, Option<String>>(7)?,
+                r.get::<_, Option<i64>>(8)?, r.get::<_, Option<i64>>(9)?, r.get::<_, i64>(10)?, r.get::<_, Option<i64>>(11)?,
+                r.get::<_, Option<i64>>(12)?, r.get::<_, Option<String>>(13)?, r.get::<_, Option<String>>(14)?, r.get::<_, String>(15)?,
+            ))
+        },
+    );
+    let Ok((
+        path,
+        title,
+        artist,
+        album,
+        genre,
+        year,
+        bpm,
+        key,
+        rating,
+        dur,
+        size,
+        bitrate,
+        sr,
+        format,
+        notes,
+        presence,
+    )) = row
+    else {
+        return None;
+    };
+    if location.is_none() && presence != "present" {
+        return None;
+    }
+    let tonality = key
+        .as_deref()
+        .and_then(crate::analysis::musical_name)
+        .map(|s| s.to_string())
+        .or(key)
+        .unwrap_or_default();
+    let kind = format!(
+        "{} File",
+        format
+            .as_deref()
+            .unwrap_or("Audio")
+            .split(' ')
+            .next()
+            .unwrap_or("Audio")
+    );
+    Some(format!(
+        "    <TRACK TrackID=\"{}\" Name=\"{}\" Artist=\"{}\" Album=\"{}\" Genre=\"{}\" Kind=\"{}\" Size=\"{}\" TotalTime=\"{}\" Year=\"{}\" AverageBpm=\"{}\" BitRate=\"{}\" SampleRate=\"{}\" Comments=\"{}\" Rating=\"{}\" Tonality=\"{}\" Location=\"{}\"/>\n",
+        n,
+        xml_escape(title.as_deref().unwrap_or("")),
+        xml_escape(artist.as_deref().unwrap_or("")),
+        xml_escape(album.as_deref().unwrap_or("")),
+        xml_escape(genre.as_deref().unwrap_or("")),
+        xml_escape(&kind),
+        size,
+        dur.unwrap_or(0) / 1000,
+        year.map(|y| y.to_string()).unwrap_or_default(),
+        bpm.map(|b| format!("{b:.2}")).unwrap_or_else(|| "0.00".into()),
+        bitrate.unwrap_or(0),
+        sr.unwrap_or(0),
+        xml_escape(notes.as_deref().unwrap_or("")),
+        // rekordbox stores stars as 0, 51, 102, 153, 204, 255.
+        rating.unwrap_or(0).clamp(0, 5) * 51,
+        xml_escape(&tonality),
+        xml_escape(&file_url(location.unwrap_or(&path))),
+    ))
+}
+
+/// A rekordbox.xml for a USB pack: every entry points at the copy on the
+/// drive (not the library), with one playlist per crate. Untested on real
+/// players: CDJs need rekordbox's own "Export" to the drive after importing.
+pub fn rekordbox_for_pack(
+    conn: &Connection,
+    tracks: &[(i64, String)],
+    playlists: &[(String, Vec<i64>)],
+    version: &str,
+) -> String {
+    let mut xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<DJ_PLAYLISTS Version=\"1.0.0\">\n",
+    );
+    xml.push_str(&format!(
+        "  <PRODUCT Name=\"DJ Assistant\" Version=\"{}\" Company=\"DJ Assistant\"/>\n",
+        xml_escape(version)
+    ));
+    let mut lines = String::new();
+    let mut keys: std::collections::HashMap<i64, usize> = Default::default();
+    for (tid, path) in tracks {
+        if keys.contains_key(tid) {
+            continue;
+        }
+        let n = keys.len() + 1;
+        if let Some(l) = track_line(conn, *tid, n, Some(path)) {
+            lines.push_str(&l);
+            keys.insert(*tid, n);
+        }
+    }
+    xml.push_str(&format!(
+        "  <COLLECTION Entries=\"{}\">\n{lines}  </COLLECTION>\n",
+        keys.len()
+    ));
+    xml.push_str(&format!(
+        "  <PLAYLISTS>\n    <NODE Type=\"0\" Name=\"ROOT\" Count=\"{}\">\n",
+        playlists.len()
+    ));
+    for (name, ids) in playlists {
+        let ks: Vec<usize> = ids.iter().filter_map(|t| keys.get(t).copied()).collect();
+        xml.push_str(&format!(
+            "      <NODE Name=\"{}\" Type=\"1\" KeyType=\"0\" Entries=\"{}\">\n",
+            xml_escape(name),
+            ks.len()
+        ));
+        for k in ks {
+            xml.push_str(&format!("        <TRACK Key=\"{k}\"/>\n"));
+        }
+        xml.push_str("      </NODE>\n");
+    }
+    xml.push_str("    </NODE>\n  </PLAYLISTS>\n</DJ_PLAYLISTS>\n");
+    xml
+}
+
+/// Layout for a USB pack made from crates: each crate becomes a folder (nested
+/// crates nest), with one playlist per crate. A track in several crates is
+/// copied once, into the first crate's folder, and listed in every playlist.
+pub fn usb_layout(conn: &Connection, crate_ids: &[i64]) -> Result<Value> {
+    if crate_ids.is_empty() {
+        return invalid("choose at least one crate");
+    }
+    let all = all_crates(conn)?;
+    let sel = selection(&all, Some(crate_ids));
+    let path_of = |id: i64| -> String {
+        let mut parts = vec![];
+        let mut cur = Some(id);
+        let mut guard = 0;
+        while let Some(c) = cur.and_then(|c| all.iter().find(|x| x.id == c)) {
+            parts.push(c.name.replace(['/', '\\'], "-"));
+            cur = c.parent;
+            guard += 1;
+            if guard > 64 {
+                break;
+            }
+        }
+        parts.reverse();
+        parts.join("/")
+    };
+    let mut items: Vec<Value> = vec![];
+    let mut placed = std::collections::HashSet::new();
+    let mut playlists = vec![];
+    for id in &sel {
+        let ids = crate_track_ids(conn, *id)?;
+        let path = path_of(*id);
+        for t in &ids {
+            if placed.insert(*t) {
+                items.push(json!({"track_id": t, "folder": path}));
+            }
+        }
+        if !ids.is_empty() {
+            playlists.push(json!({"name": path.replace('/', " - "), "path": format!("Playlists/{}.m3u8", path.replace('/', " - ")), "track_ids": ids}));
+        }
+    }
+    Ok(json!({"items": items, "playlists": playlists, "crates": sel.len()}))
+}
+
 pub fn export_rekordbox(
     conn: &Connection,
     dest: &Path,
@@ -278,80 +451,10 @@ pub fn export_rekordbox(
     let mut tracks_xml = String::new();
     let mut exported: Vec<i64> = vec![];
     for (i, tid) in track_ids.iter().enumerate() {
-        let row = conn.query_row(
-            "SELECT t.path, COALESCE(u.title, t.title, t.file_name), COALESCE(u.artist, t.artist), COALESCE(u.album, t.album), COALESCE(u.genre, t.genre),
-                    COALESCE(u.year, t.year), COALESCE(u.bpm, t.bpm_tag, a.bpm), keynorm(COALESCE(u.musical_key, t.key_tag, a.camelot)), u.rating, t.duration_ms,
-                    t.file_size, t.bitrate_kbps, t.sample_rate, t.format, u.notes, t.presence
-             FROM tracks t LEFT JOIN track_user u ON u.track_id=t.id LEFT JOIN analysis a ON a.track_id=t.id WHERE t.id=?1",
-            params![tid],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?,
-                    r.get::<_, Option<String>>(4)?, r.get::<_, Option<i64>>(5)?, r.get::<_, Option<f64>>(6)?, r.get::<_, Option<String>>(7)?,
-                    r.get::<_, Option<i64>>(8)?, r.get::<_, Option<i64>>(9)?, r.get::<_, i64>(10)?, r.get::<_, Option<i64>>(11)?,
-                    r.get::<_, Option<i64>>(12)?, r.get::<_, Option<String>>(13)?, r.get::<_, Option<String>>(14)?, r.get::<_, String>(15)?,
-                ))
-            },
-        );
-        let Ok((
-            path,
-            title,
-            artist,
-            album,
-            genre,
-            year,
-            bpm,
-            key,
-            rating,
-            dur,
-            size,
-            bitrate,
-            sr,
-            format,
-            notes,
-            presence,
-        )) = row
-        else {
+        let Some(line) = track_line(conn, *tid, i + 1, None) else {
             continue;
         };
-        if presence != "present" {
-            continue;
-        }
-        let tonality = key
-            .as_deref()
-            .and_then(crate::analysis::musical_name)
-            .map(|s| s.to_string())
-            .or(key)
-            .unwrap_or_default();
-        let kind = format!(
-            "{} File",
-            format
-                .as_deref()
-                .unwrap_or("Audio")
-                .split(' ')
-                .next()
-                .unwrap_or("Audio")
-        );
-        tracks_xml.push_str(&format!(
-            "    <TRACK TrackID=\"{}\" Name=\"{}\" Artist=\"{}\" Album=\"{}\" Genre=\"{}\" Kind=\"{}\" Size=\"{}\" TotalTime=\"{}\" Year=\"{}\" AverageBpm=\"{}\" BitRate=\"{}\" SampleRate=\"{}\" Comments=\"{}\" Rating=\"{}\" Tonality=\"{}\" Location=\"{}\"/>\n",
-            i + 1,
-            xml_escape(title.as_deref().unwrap_or("")),
-            xml_escape(artist.as_deref().unwrap_or("")),
-            xml_escape(album.as_deref().unwrap_or("")),
-            xml_escape(genre.as_deref().unwrap_or("")),
-            xml_escape(&kind),
-            size,
-            dur.unwrap_or(0) / 1000,
-            year.map(|y| y.to_string()).unwrap_or_default(),
-            bpm.map(|b| format!("{b:.2}")).unwrap_or_else(|| "0.00".into()),
-            bitrate.unwrap_or(0),
-            sr.unwrap_or(0),
-            xml_escape(notes.as_deref().unwrap_or("")),
-            // rekordbox stores stars as 0, 51, 102, 153, 204, 255.
-            rating.unwrap_or(0).clamp(0, 5) * 51,
-            xml_escape(&tonality),
-            xml_escape(&file_url(&path)),
-        ));
+        tracks_xml.push_str(&line);
         exported.push(*tid);
     }
     xml.push_str(&format!(

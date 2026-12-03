@@ -151,7 +151,7 @@ export interface HashProgress {
 }
 
 export interface DupGroup {
-  kind: "exact" | "possible" | "alternate";
+  kind: "exact" | "possible" | "alternate" | "audio";
   key: string;
   reason: string;
   decision: string | null;
@@ -535,6 +535,7 @@ export interface PackOptions {
   playlists?: { name: string; path: string; track_ids: number[] }[];
   zip?: boolean;
   write_tags?: boolean;
+  rekordbox_xml?: boolean;
 }
 
 export interface Account {

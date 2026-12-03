@@ -92,7 +92,7 @@ impl App {
                 let t: crate::crate_tree::TreeTemplate = arg(a, "template")?;
                 crate::crate_tree::apply(&lock(&self.conn), &t)?
             }
-            _ => return invalid(format!("unknown command '{cmd}'")),
+            _ => return self.dispatch_tools(cmd, a),
         })
     }
 }

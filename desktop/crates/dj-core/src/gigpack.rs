@@ -71,6 +71,9 @@ pub struct PackOptions {
     pub zip: bool,
     #[serde(default)]
     pub write_tags: bool,
+    /// Also write a rekordbox.xml pointing at the copies (folder packs only).
+    #[serde(default)]
+    pub rekordbox_xml: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +91,8 @@ pub struct PackPlan {
     pub zip: bool,
     #[serde(default)]
     pub write_tags: bool,
+    #[serde(default)]
+    pub rekordbox_xml: bool,
 }
 
 fn sanitize(name: &str) -> String {
@@ -367,6 +372,13 @@ pub fn preview_with(
             None => "Free space on the destination could not be determined.".into(),
         });
     }
+    if opts.rekordbox_xml {
+        warnings.push(if opts.zip {
+            "A rekordbox.xml is only written for folder packs, not ZIP files.".into()
+        } else {
+            "rekordbox.xml is untested with real players. Import it in rekordbox (Preferences → Advanced → rekordbox xml), then use rekordbox's own Export to prepare the drive for CDJs. The file points at the drive as it is mounted now; if the drive letter or name changes, rekordbox will ask you to locate the files.".into()
+        });
+    }
     let untaggable = opts.write_tags && files.iter().any(|f| f.tags.is_none() && f.available);
     if untaggable {
         warnings.push("Clean tags are written into MP3, FLAC and M4A copies; other formats are copied unchanged.".into());
@@ -382,6 +394,7 @@ pub fn preview_with(
         playlists,
         zip: opts.zip,
         write_tags: opts.write_tags,
+        rekordbox_xml: opts.rekordbox_xml && !opts.zip,
     })
 }
 
@@ -621,6 +634,29 @@ pub fn execute(conn: &Connection, plan: &PackPlan, ctl: &ScanControl, p: &Progre
         .collect();
     for pl in &plan.playlists {
         sink.text(&pl.path, &m3u8(pl, &done))?;
+    }
+    if plan.rekordbox_xml {
+        let tracks: Vec<(i64, String)> = manifest
+            .iter()
+            .filter_map(|m| {
+                let rel = m["file"].as_str()?;
+                Some((
+                    m["track_id"].as_i64()?,
+                    pack.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR))
+                        .to_string_lossy()
+                        .to_string(),
+                ))
+            })
+            .collect();
+        let lists: Vec<(String, Vec<i64>)> = plan
+            .playlists
+            .iter()
+            .map(|p| (p.name.clone(), p.track_ids.clone()))
+            .collect();
+        sink.text(
+            "rekordbox.xml",
+            &crate::dj_export::rekordbox_for_pack(conn, &tracks, &lists, crate::api::APP_VERSION),
+        )?;
     }
     sink.text("manifest.json", &serde_json::to_string_pretty(&json!({"created_at": now_ms(), "app": format!("DJ Assistant {}", crate::api::APP_VERSION), "files": manifest, "tagged": tagged, "complete": !cancelled && failures.is_empty()}))?)?;
     let mut csv = String::from("#,Artist,Title,File,Size,BLAKE3,Verified,Tagged\r\n");

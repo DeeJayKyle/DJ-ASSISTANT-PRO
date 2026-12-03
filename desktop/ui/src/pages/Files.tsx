@@ -137,7 +137,7 @@ function Organise({ on }: { on: boolean }) {
   );
 }
 
-function OrgPlanDialog({ p, on, onClose }: { p: { token: string; plan: OrgPlan; title: string }; on: boolean; onClose: () => void }) {
+export function OrgPlanDialog({ p, on, onClose }: { p: { token: string; plan: OrgPlan; title: string }; on: boolean; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const apply = async () => {
     setBusy(true);
