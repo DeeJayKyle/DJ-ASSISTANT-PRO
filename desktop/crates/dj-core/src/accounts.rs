@@ -391,6 +391,28 @@ impl Session {
                     arg::<Option<bool>>(&args, "again")?.unwrap_or(false),
                 )
             }
+            "wipe_all_data" => {
+                // Settings → Delete all app data: every other account goes,
+                // the open one is emptied and named "My library" again.
+                // Music files and Serato are not touched.
+                self.ensure_idle()?;
+                let Some(cur) = self.current_id() else { return invalid("create an account first") };
+                for a in self.accounts() {
+                    if a.id != cur {
+                        self.delete(&a.id)?;
+                    }
+                }
+                if let Some(app) = self.app() {
+                    app.dispatch("account_empty", json!({}))?;
+                    for dir in [app.data_dir().join("serato_backups"), app.data_dir().join("backups")] {
+                        if dir.is_dir() {
+                            std::fs::remove_dir_all(&dir)?;
+                        }
+                    }
+                }
+                let _ = self.rename(&cur, "My library");
+                Ok(self.summary())
+            }
             "account_delete" => {
                 let r = self.delete(&arg::<String>(&args, "id")?)?;
                 let mut s = self.summary();

@@ -293,6 +293,12 @@ fn scan_root(ctx: &Ctx, root_id: i64, root_path: &str) -> Result<()> {
         }
     }
 
+    // Songs removed from the library (2.x): later scans skip them.
+    let hidden: HashSet<String> = conn
+        .prepare("SELECT path_key FROM hidden_tracks")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<std::result::Result<_, _>>()?;
+
     // Phase 1: discover files (metadata only, no reads of file contents).
     let mut to_read: Vec<Candidate> = Vec::new();
     let mut unchanged_ids: Vec<i64> = Vec::new();
@@ -350,7 +356,7 @@ fn scan_root(ctx: &Ctx, root_id: i64, root_path: &str) -> Result<()> {
             continue;
         };
         let key = paths::path_key_with(&path_str, paths::CASE_INSENSITIVE);
-        if !seen_keys.insert(key.clone()) {
+        if !seen_keys.insert(key.clone()) || hidden.contains(&key) {
             continue;
         }
         let md = match entry.metadata() {

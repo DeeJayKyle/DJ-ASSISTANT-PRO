@@ -43,7 +43,11 @@ jobs:
         run: |
           set -euo pipefail
           [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] || { echo "TAURI_SIGNING_PRIVATE_KEY is not set"; exit 1; }
-          export TAURI_SIGNING_PRIVATE_KEY="$(printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" | tr -d '[:space:]')"
+          k="$(printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" | tr -d '[:space:]')"
+          # the stored secret may lack base64 padding (the 2.x workflow re-pads it too)
+          while [ $(( ${#k} % 4 )) -ne 0 ]; do k="$k="; done
+          echo "::add-mask::$k"
+          export TAURI_SIGNING_PRIVATE_KEY="$k"
           export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(printf '%s' "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" | tr -d '\r\n')"
           cd dist
           # GitHub turns spaces in asset names into dots; give the installer the 2.x-style name.

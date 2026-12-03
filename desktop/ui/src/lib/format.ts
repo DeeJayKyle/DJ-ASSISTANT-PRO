@@ -40,7 +40,9 @@ export function text(v: unknown): string {
 
 export function dateTime(ms: number | null | undefined): string {
   if (!ms) return UNKNOWN;
-  return new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  // as 2.x (DateFormat.yMMMd().add_jm()): "Nov 26, 2026 7:12 AM"
+  const d = new Date(ms);
+  return `${d.toLocaleDateString(undefined, { dateStyle: "medium" })} ${d.toLocaleTimeString(undefined, { timeStyle: "short" })}`;
 }
 
 export function plural(n: number, word: string, pluralWord = `${word}s`): string {

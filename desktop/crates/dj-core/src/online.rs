@@ -102,6 +102,21 @@ pub trait Online: Send + Sync {
     fn catalog_lookup(&self, _artist: &str, _title: &str) -> Result<Vec<CatalogMatch>, String> {
         Err("music catalogue lookups are not available in this build".into())
     }
+    /// Whether Deezer and Apple Music can be asked separately (so the slow
+    /// Apple Music is only asked while a field is still undecided).
+    fn separate_catalogs(&self) -> bool {
+        false
+    }
+    fn deezer_lookup(&self, artist: &str, title: &str) -> Result<Vec<CatalogMatch>, String> {
+        self.catalog_lookup(artist, title)
+    }
+    fn apple_lookup(&self, _artist: &str, _title: &str) -> Result<Vec<CatalogMatch>, String> {
+        Ok(vec![])
+    }
+    /// Discogs database search (free personal token).
+    fn discogs_lookup(&self, _token: &str, _artist: &str, _title: &str) -> Result<Vec<CatalogMatch>, String> {
+        Err("Discogs lookups are not available in this build".into())
+    }
     /// Spotify Web API (client-credentials app: "client_id:client_secret").
     fn spotify_lookup(
         &self,
@@ -275,6 +290,12 @@ pub const SERVICES: &[(&str, &str, &str, &str)] = &[
         "YouTube & YouTube Music",
         "Exact release date, label and album from the official YouTube Music release of each track (its \"Artist - Topic\" video). The free quota covers about 100 tracks a day.",
         "The artist and title text of tracks being looked up. Never audio, file paths or listening history. Needs a free YouTube Data API key (console.cloud.google.com → APIs → YouTube Data API v3 → Credentials).",
+    ),
+    (
+        "discogs",
+        "Discogs",
+        "Style, original year, album and label for your tracks from the Discogs database.",
+        "The artist and title text of tracks being looked up. Never audio, file paths or listening history. Needs a free Discogs personal access token (discogs.com/settings/developers).",
     ),
     (
         "acoustid",

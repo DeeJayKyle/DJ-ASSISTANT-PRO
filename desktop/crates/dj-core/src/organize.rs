@@ -46,7 +46,10 @@ pub struct Plan {
 }
 
 fn require_enabled(conn: &Connection) -> Result<()> {
-    if !crate::safe_write::enabled(conn)? {
+    // Moving and renaming files needs the explicit switch; write-through of
+    // tags (on by default, as in 2.x) does not turn it on.
+    let allow = crate::db::get_setting(conn, "allow_file_changes")?.map(|v| v == "1").unwrap_or(false);
+    if !allow {
         return invalid("Changes to music files are turned off. Turn on \"Allow changes to music files\" in Settings → Safety first (and keep a backup of your music).");
     }
     Ok(())

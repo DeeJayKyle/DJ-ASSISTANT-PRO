@@ -607,6 +607,25 @@ pub fn update_user_fields(conn: &Connection, ids: &[i64], p: &UserFieldsPatch) -
         set!("event", &event);
     }
     tx.commit()?;
+    // With write-through on, the files follow (written in the background).
+    let mut fields = vec![];
+    for (on, f) in [
+        (p.title.is_some(), "title"),
+        (p.artist.is_some(), "artist"),
+        (p.album.is_some(), "album"),
+        (p.genre.is_some(), "genre"),
+        (p.year.is_some(), "year"),
+        (p.bpm.is_some(), "bpm"),
+        (p.key.is_some(), "key"),
+        (p.record_label.is_some(), "record_label"),
+        (p.energy.is_some(), "energy"),
+        (p.mood.is_some(), "mood"),
+    ] {
+        if on {
+            fields.push(f);
+        }
+    }
+    crate::file_sync::enqueue(conn, ids, &fields)?;
     Ok(n)
 }
 
