@@ -180,6 +180,8 @@ impl App {
         let jobs = self.jobs.clone();
         let online = self.online.clone();
         let secrets = self.secrets.clone();
+        let serato_dirs = self.serato_dirs();
+        let data_dir = self.data_dir();
         let handle = std::thread::Builder::new()
             .name("dj-scan".into())
             .spawn(move || {
@@ -192,7 +194,7 @@ impl App {
                 if c2.cancel.load(Ordering::Relaxed) {
                     return;
                 }
-                // Auto-prep the library (analysis, suggestions, recommended fixes).
+                // Auto-analyse (2.x): the Analyse run on new and incomplete tracks.
                 let Ok(conn) = crate::db::open(&db_path) else {
                     return;
                 };
@@ -200,9 +202,11 @@ impl App {
                     return;
                 }
                 let gig = crate::gig::active(&conn).unwrap_or(false);
+                let energy = crate::db::get_setting(&conn, "energy_analysis").ok().flatten().map(|v| v == "1").unwrap_or(true);
                 drop(conn);
-                let _ = jobs.start("auto_prep", gig, move |ctl, p| {
-                    crate::autoprep::run(&db_path, online.as_ref(), secrets.as_ref(), ctl, p)
+                let plan = crate::analyse::Plan { db_path: db_path.clone(), data_dir, scope: "new".into(), ids: None, serato_dirs, energy };
+                let _ = jobs.start("online", gig, move |ctl, p| {
+                    crate::analyse::run(&plan, online.as_ref(), secrets.as_ref(), ctl, p)
                 });
             })?;
         job.ctl = ctl;
@@ -259,6 +263,9 @@ impl App {
     /// Dispatch one command. Arguments and results are JSON.
     pub fn dispatch(&self, cmd: &str, args: Value) -> Result<Value> {
         let a = &args;
+        if let Some(v) = self.dispatch_v2(cmd, a)? {
+            return Ok(v);
+        }
         Ok(match cmd {
             "app_info" => json!({
                 "version": APP_VERSION,

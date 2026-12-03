@@ -28,7 +28,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 pub const WRITABLE: &[&str] = &[
-    "title", "artist", "album", "genre", "year", "bpm", "key", "comment",
+    "title", "artist", "album", "genre", "year", "bpm", "key", "comment", "label", "grouping",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -49,10 +49,18 @@ pub struct PlannedChange {
     pub blocked: Option<String>,
 }
 
+/// As in 2.x: writing is on with "Write changes into the music files"
+/// (`sync_to_files`, on by default) or the older `allow_file_changes`.
 pub fn enabled(conn: &Connection) -> Result<bool> {
-    Ok(db::get_setting(conn, "allow_file_changes")?
-        .map(|v| v == "1")
-        .unwrap_or(false))
+    let allow = db::get_setting(conn, "allow_file_changes")?.map(|v| v == "1").unwrap_or(false);
+    let sync = db::get_setting(conn, "sync_to_files")?.map(|v| v == "1").unwrap_or(true);
+    Ok(allow || sync)
+}
+
+/// Verified backup copies before each write, only when the DJ asked for
+/// them (Settings → Changes to music files).
+pub fn backups_on(conn: &Connection) -> Result<bool> {
+    Ok(db::get_setting(conn, "write_backups")?.map(|v| v == "1").unwrap_or(false))
 }
 
 pub fn stamp(path: &Path) -> std::io::Result<FileStamp> {
@@ -114,6 +122,16 @@ fn read_current(path: &Path, kind: &str) -> std::result::Result<BTreeMap<String,
                     t.get_text(&lofty::id3::v2::FrameId::Valid("TKEY".into()))
                         .map(|s| s.to_string()),
                 );
+                put(
+                    "label",
+                    t.get_text(&lofty::id3::v2::FrameId::Valid("TPUB".into()))
+                        .map(|s| s.to_string()),
+                );
+                put(
+                    "grouping",
+                    t.get_text(&lofty::id3::v2::FrameId::Valid("TIT1".into()))
+                        .map(|s| s.to_string()),
+                );
             }
         }
         "flac" => {
@@ -128,6 +146,8 @@ fn read_current(path: &Path, kind: &str) -> std::result::Result<BTreeMap<String,
                     ("bpm", "BPM"),
                     ("key", "INITIALKEY"),
                     ("comment", "COMMENT"),
+                    ("label", "LABEL"),
+                    ("grouping", "GROUPING"),
                 ] {
                     put(k, t.get(key).map(|s| s.to_string()));
                 }
@@ -142,6 +162,15 @@ fn read_current(path: &Path, kind: &str) -> std::result::Result<BTreeMap<String,
                 put("genre", t.genre().map(|s| s.to_string()));
                 put("comment", t.comment().map(|s| s.to_string()));
                 put("year", t.date().map(|d| d.year.to_string()));
+                put(
+                    "grouping",
+                    t.get(&lofty::mp4::AtomIdent::Fourcc(*b"\xa9grp"))
+                        .and_then(|a| a.data().next())
+                        .and_then(|d| match d {
+                            lofty::mp4::AtomData::UTF8(s) => Some(s.clone()),
+                            _ => None,
+                        }),
+                );
             }
         }
         _ => return Err("unsupported format".into()),
@@ -225,10 +254,11 @@ pub fn preview(
                 if kind == "mp3" {
                     pc.warnings.push("Serato keeps cue points, loops, beatgrids and overview data inside this file's tags. Only the fields listed will change; every other tag frame is verified to be preserved. Test on a copy first.".into());
                 }
-                if kind == "m4a" && (values.contains_key("bpm") || values.contains_key("key")) {
-                    pc.warnings.push("BPM and key are not written to M4A files in this version; those fields will be skipped.".into());
+                if kind == "m4a" && (values.contains_key("bpm") || values.contains_key("key") || values.contains_key("label")) {
+                    pc.warnings.push("BPM, key and label are not written to M4A files; those fields are skipped.".into());
                     pc.changes.remove("bpm");
                     pc.changes.remove("key");
+                    pc.changes.remove("label");
                 }
                 if pc.changes.is_empty() {
                     pc.blocked =
@@ -415,6 +445,8 @@ fn id3_ids(k: &str) -> Vec<&'static str> {
         "bpm" => vec!["TBPM"],
         "key" => vec!["TKEY"],
         "comment" => vec!["COMM"],
+        "label" => vec!["TPUB"],
+        "grouping" => vec!["TIT1"],
         _ => vec![],
     }
 }
@@ -427,6 +459,8 @@ fn vorbis_key(k: &str) -> &'static str {
         "year" => "DATE",
         "bpm" => "BPM",
         "key" => "INITIALKEY",
+        "label" => "LABEL",
+        "grouping" => "GROUPING",
         _ => "COMMENT",
     }
 }
@@ -438,6 +472,7 @@ fn mp4_atom(k: &str) -> Option<&'static [u8]> {
         "genre" => b"\xa9gen",
         "year" => b"\xa9day",
         "comment" => b"\xa9cmt",
+        "grouping" => b"\xa9grp",
         _ => return None,
     })
 }
@@ -493,6 +528,8 @@ fn write_tags(
                     "year" => set_text(t, "TDRC", new),
                     "bpm" => set_text(t, "TBPM", new),
                     "key" => set_text(t, "TKEY", new),
+                    "label" => set_text(t, "TPUB", new),
+                    "grouping" => set_text(t, "TIT1", new),
                     "comment" => match new {
                         Some(v) => t.set_comment(v.clone()),
                         None => t.remove_comment(),
@@ -547,6 +584,13 @@ fn write_tags(
                         }
                     }
                     ("year", None) => t.remove_date(),
+                    ("grouping", v) => {
+                        let id = lofty::mp4::AtomIdent::Fourcc(*b"\xa9grp");
+                        let _ = t.remove(&id).count();
+                        if let Some(v) = v {
+                            t.insert(lofty::mp4::Atom::new(id, lofty::mp4::AtomData::UTF8(v.clone())));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -635,25 +679,29 @@ fn apply_one(conn: &Connection, data_dir: &Path, pc: &PlannedChange, jid: i64) -
     if now != pc.stamp {
         return invalid("The file changed since the preview. Nothing was written; preview again.");
     }
-    // 4. verified backup
-    let dir = backup_dir(data_dir).join(format!("{}", now_ms() / 86_400_000));
-    std::fs::create_dir_all(&dir)?;
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "file".into());
-    let backup = dir.join(format!("{}-{}-{}", pc.track_id, now_ms(), file_name));
-    if backup.exists() {
-        return invalid("backup name collision; try again");
+    // 4. a verified backup, only when the DJ asked for backups (2.x)
+    let mut backup: Option<PathBuf> = None;
+    if backups_on(conn)? {
+        let dir = backup_dir(data_dir).join(format!("{}", now_ms() / 86_400_000));
+        std::fs::create_dir_all(&dir)?;
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "file".into());
+        let b = dir.join(format!("{}-{}-{}", pc.track_id, now_ms(), file_name));
+        if b.exists() {
+            return invalid("backup name collision; try again");
+        }
+        std::fs::copy(path, &b)
+            .map_err(|e| Error::Invalid(format!("Backup failed, nothing was written: {e}")))?;
+        let bh = crate::scanner::hash_file(&b, None)?.unwrap_or_default();
+        if bh != pc.stamp.hash {
+            let _ = std::fs::remove_file(&b);
+            return invalid("Backup could not be verified, nothing was written.");
+        }
+        crate::journal::set_backup(conn, jid, &b.to_string_lossy())?;
+        backup = Some(b);
     }
-    std::fs::copy(path, &backup)
-        .map_err(|e| Error::Invalid(format!("Backup failed, nothing was written: {e}")))?;
-    let bh = crate::scanner::hash_file(&backup, None)?.unwrap_or_default();
-    if bh != pc.stamp.hash {
-        let _ = std::fs::remove_file(&backup);
-        return invalid("Backup could not be verified, nothing was written.");
-    }
-    crate::journal::set_backup(conn, jid, &backup.to_string_lossy())?;
     // 5. write to a temporary copy and verify it
     let edited: Vec<&str> = pc.changes.keys().map(|k| k.as_str()).collect();
     let audio_before = audio_hash(path, kind)?;
@@ -702,7 +750,7 @@ fn apply_one(conn: &Connection, data_dir: &Path, pc: &PlannedChange, jid: i64) -
     crate::journal::mark(conn, jid, "verified", Some(&after), None)?;
     conn.execute(
         "INSERT INTO change_log(track_id, path, action, changes_json, backup_path, before_hash, after_hash, status, at) VALUES (?1,?2,'tag_write',?3,?4,?5,?6,'done',?7)",
-        params![pc.track_id, pc.path, serde_json::to_string(&pc.changes)?, backup.to_string_lossy(), pc.stamp.hash, after, now_ms()],
+        params![pc.track_id, pc.path, serde_json::to_string(&pc.changes)?, backup.as_ref().map(|b| b.to_string_lossy().to_string()), pc.stamp.hash, after, now_ms()],
     )?;
     Ok(conn.last_insert_rowid())
 }
@@ -718,6 +766,9 @@ pub fn rollback(conn: &Connection, change_id: i64) -> Result<()> {
         .ok_or_else(|| Error::NotFound("change".into()))?;
     if status != "done" {
         return invalid("this change cannot be rolled back (it failed or was already rolled back)");
+    }
+    if backup.as_deref().unwrap_or("").is_empty() {
+        return invalid("No backup was kept for this change (backups are off). Use Undo under Analysis → Changes to put the previous values back.");
     }
     let (backup, before, after) = (
         backup.unwrap_or_default(),

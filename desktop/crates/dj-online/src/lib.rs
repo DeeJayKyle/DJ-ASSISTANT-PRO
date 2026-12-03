@@ -34,6 +34,7 @@ pub struct Http {
     last_itunes: Mutex<Option<Instant>>,
     last_spotify: Mutex<Option<Instant>>,
     last_gsb: Mutex<Option<Instant>>,
+    last_discogs: Mutex<Option<Instant>>,
     /// Spotify app token: (credentials it was made for, token, expiry).
     spotify_token: Mutex<Option<(String, String, Instant)>>,
     call_seq: Mutex<u64>,
@@ -96,6 +97,7 @@ impl Http {
             last_itunes: Mutex::new(None),
             last_spotify: Mutex::new(None),
             last_gsb: Mutex::new(None),
+            last_discogs: Mutex::new(None),
             spotify_token: Mutex::new(None),
             call_seq: Mutex::new(0),
         }
@@ -300,6 +302,48 @@ impl Http {
         }
         Ok(body)
     }
+}
+
+/// Discogs search results as catalogue matches, oldest release first.
+pub fn parse_discogs_search(v: &Value, artist: &str, title: &str) -> Vec<CatalogMatch> {
+    let mut out = vec![];
+    for r in v.get("results").and_then(|r| r.as_array()).into_iter().flatten() {
+        let Some(full) = r.get("title").and_then(|t| t.as_str()) else { continue };
+        let (a, album) = match full.find(" - ") {
+            Some(i) => {
+                let a = &full[..i];
+                // "Artist (2)" → "Artist"
+                let a = match a.rfind(" (") {
+                    Some(j) if a.ends_with(')') && a[j + 2..a.len() - 1].chars().all(|c| c.is_ascii_digit()) => &a[..j],
+                    _ => a,
+                };
+                (a.to_string(), full[i + 3..].to_string())
+            }
+            None => (artist.to_string(), full.to_string()),
+        };
+        let year = match r.get("year") {
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(Value::Number(n)) => Some(n.to_string()),
+            _ => None,
+        };
+        let strs = |k: &str| -> Vec<String> {
+            r.get(k).and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|g| g.as_str().map(str::to_string)).collect()).unwrap_or_default()
+        };
+        let mut genres = strs("style");
+        genres.extend(strs("genre"));
+        out.push(CatalogMatch {
+            source: "Discogs".into(),
+            title: title.into(),
+            artist: a.trim().into(),
+            album: Some(album.trim().into()),
+            release_date: year.filter(|y| y.len() == 4),
+            genres,
+            label: strs("label").into_iter().next(),
+            ..Default::default()
+        });
+    }
+    out.sort_by(|x, y| x.release_date.as_deref().unwrap_or("9999").cmp(y.release_date.as_deref().unwrap_or("9999")));
+    out
 }
 
 fn quote(s: &str) -> String {
@@ -1075,6 +1119,47 @@ impl Online for Http {
         }
     }
 
+    fn separate_catalogs(&self) -> bool {
+        true
+    }
+
+    fn deezer_lookup(&self, artist: &str, title: &str) -> Result<Vec<CatalogMatch>, String> {
+        self.deezer(artist, title)
+    }
+
+    fn apple_lookup(&self, artist: &str, title: &str) -> Result<Vec<CatalogMatch>, String> {
+        self.itunes(artist, title)
+    }
+
+    fn discogs_lookup(&self, token: &str, artist: &str, title: &str) -> Result<Vec<CatalogMatch>, String> {
+        // 60 requests a minute with a token
+        Self::throttle(&self.last_discogs, Duration::from_millis(1050));
+        let auth = format!("Discogs token={token}");
+        let mut res = self
+            .agent
+            .get("https://api.discogs.com/database/search")
+            .header("Accept", "application/json")
+            .header("Authorization", &auth)
+            .query("type", "release")
+            .query("artist", artist)
+            .query("track", title)
+            .query("per_page", "8")
+            .call()
+            .map_err(|e| format!("network error: {e}"))?;
+        let status = res.status().as_u16();
+        if status == 401 || status == 403 {
+            return Err("Discogs rejected the token. Check it on the Analyse page.".into());
+        }
+        if status == 429 {
+            return Err("Discogs: too many requests, try again later".into());
+        }
+        if status >= 400 {
+            return Err(format!("Discogs error (HTTP {status})"));
+        }
+        let v: Value = res.body_mut().read_json().map_err(|e| format!("unexpected response: {e}"))?;
+        Ok(parse_discogs_search(&v, artist, title))
+    }
+
     fn spotify_lookup(
         &self,
         creds: &str,
@@ -1361,6 +1446,19 @@ impl Online for Http {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parses_discogs() {
+        let v = serde_json::json!({"results": [
+            {"title": "Kerri Chandler (2) - Rain", "year": "1998", "style": ["Deep House"], "genre": ["Electronic"], "label": ["Madhouse"]},
+            {"title": "Kerri Chandler - Rain EP", "year": "1996", "style": [], "genre": ["Electronic"], "label": []}
+        ]});
+        let m = parse_discogs_search(&v, "Kerri Chandler", "Rain");
+        assert_eq!(m[0].release_date.as_deref(), Some("1996"));
+        assert_eq!(m[1].artist, "Kerri Chandler");
+        assert_eq!(m[1].genres, vec!["Deep House", "Electronic"]);
+        assert_eq!(m[1].label.as_deref(), Some("Madhouse"));
+    }
+
     #[test]
     fn parses_youtube_music_releases() {
         use serde_json::json;

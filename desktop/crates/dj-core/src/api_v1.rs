@@ -343,6 +343,7 @@ impl App {
                     "spotify",
                     "getsongbpm",
                     "youtube",
+                    "discogs",
                 ]
                 .contains(&svc.as_str())
                     && !ai_key

@@ -948,7 +948,8 @@ fn safe_tag_writing_backs_up_verifies_and_rolls_back() {
     let app = e.app();
     add_and_scan(&app, &e.music);
     let id = id_of(&app, "Lagos Lights - Sunrise Groove.mp3");
-    // off by default
+    // off when both switches are off (write-through is on by default, as in 2.x)
+    call(&app, "set_setting_v2", json!({"key": "sync_to_files", "value": false}));
     assert!(app
         .dispatch(
             "write_preview",
@@ -960,6 +961,7 @@ fn safe_tag_writing_backs_up_verifies_and_rolls_back() {
         "set_setting",
         json!({"key": "allow_file_changes", "value": true}),
     );
+    call(&app, "set_setting_v2", json!({"key": "write_backups", "value": true}));
     let original = std::fs::read(&target).unwrap();
     let audio_before = dj_core::safe_write::audio_hash(&target, "mp3").unwrap();
     let pv = call(
@@ -1982,59 +1984,28 @@ fn local_model_is_only_ready_when_set_up() {
 }
 
 #[test]
-fn auto_prep_analyses_and_applies_recommended_fixes_after_a_scan() {
+fn auto_analyse_runs_the_2x_analyse_job_after_a_scan() {
     let e = env();
     let app = app_with_fake(&e);
-    call(
-        &app,
-        "set_setting",
-        json!({"key": "auto_prep", "value": true}),
-    );
-    assert_eq!(call(&app, "get_settings", json!({}))["auto_prep"], true);
+    call(&app, "set_setting", json!({"key": "auto_prep", "value": true}));
+    // keep the fixture files as they are for this test
+    call(&app, "set_setting_v2", json!({"key": "sync_to_files", "value": false}));
+    assert_eq!(call(&app, "settings_v2", json!({}))["auto_prep"], true);
     let before_files = snapshot(&e.music);
     add_and_scan(&app, &e.music);
-    let j = wait_job(&app, "auto_prep");
+    let j = wait_job(&app, "online");
     assert_eq!(j["state"], "completed", "{j}");
-    let r = &j["result"];
-    println!("{r}");
-
-    assert!(r["analysed"].as_i64().unwrap() >= 10, "{r}");
-    assert!(r["fixes_applied"].as_i64().unwrap() >= 1, "{r}");
-    // Analysis filled keys for tracks whose tags had none (the fixtures are
-    // beatless sine tones, so no tempo can be detected for them).
-    let after = &r["missing_after"];
-    let before = &r["missing_before"];
-    assert!(
-        after["missing_key"].as_i64() < before["missing_key"].as_i64(),
-        "{r}"
-    );
-    // A gap was filled: "untagged recording.wav" gets its title from the file name.
-    // (It still counts as "missing title or artist": its artist is genuinely unknown.)
-    // And a genre from a genre-named folder ("House/Roller Rink.opus").
-    assert!(
-        after["missing_genre"].as_i64() < before["missing_genre"].as_i64(),
-        "{r}"
-    );
-    assert_eq!(
-        find(&search(&app, json!({"limit": 200})), "Roller Rink.opus")["genre"],
-        "House"
-    );
+    let r = call(&app, "analyse_report", json!({}));
+    assert!(r["summary"].as_str().unwrap().starts_with("Analysed "), "{r}");
+    // A gap was filled: "untagged recording.wav" gets its title from the file name,
+    // recorded as an automatic change that can be undone.
     let page = search(&app, json!({"limit": 200}));
-    assert_eq!(
-        find(&page, "untagged recording.wav")["title"],
-        "untagged recording"
-    );
-    // Only the catalogue changed; the music files did not.
+    assert_eq!(find(&page, "untagged recording.wav")["title"], "untagged recording");
+    let undone = call(&app, "undo_auto", json!({}));
+    assert!(undone["ok"].as_i64().unwrap() >= 1, "{undone}");
+    let page = search(&app, json!({"limit": 200}));
+    assert!(find(&page, "untagged recording.wav")["title"].is_null());
     assert_eq!(before_files, snapshot(&e.music));
-    // Off means off.
-    call(
-        &app,
-        "set_setting",
-        json!({"key": "auto_fix_min", "value": 0.9}),
-    );
-    assert!(app
-        .dispatch("set_setting", json!({"key": "auto_fix_min", "value": 2}))
-        .is_err());
 }
 
 #[test]

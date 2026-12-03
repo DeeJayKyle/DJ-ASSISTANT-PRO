@@ -112,6 +112,12 @@ pub fn counts(conn: &Connection) -> Result<serde_json::Value> {
 
 /// Accept a suggestion (optionally with an edited value) into the catalogue.
 pub fn accept(conn: &Connection, id: i64, edited: Option<&str>) -> Result<()> {
+    accept_by(conn, id, edited, "you")
+}
+
+/// Accept, recording who decided: 'you' for the DJ's own approvals and
+/// 'auto' for the Analyse job (2.x `accept(by:)`).
+pub fn accept_by(conn: &Connection, id: i64, edited: Option<&str>, by: &str) -> Result<()> {
     let (track_id, field, value): (i64, String, String) = conn
         .query_row(
             "SELECT track_id, field, suggested_value FROM suggestions WHERE id=?1",
@@ -154,8 +160,8 @@ pub fn accept(conn: &Connection, id: i64, edited: Option<&str>) -> Result<()> {
         .optional()?
         .flatten();
     conn.execute(
-        "INSERT OR REPLACE INTO suggestion_decisions(suggestion_id, track_id, field, had_override, previous_value, applied_value, decided_by, at, undone_at) VALUES (?1,?2,?3,?4,?5,?6,'you',?7,NULL)",
-        params![id, track_id, field, previous.is_some(), previous, applied, now_ms()],
+        "INSERT OR REPLACE INTO suggestion_decisions(suggestion_id, track_id, field, had_override, previous_value, applied_value, decided_by, at, undone_at) VALUES (?1,?2,?3,?4,?5,?6,?8,?7,NULL)",
+        params![id, track_id, field, previous.is_some(), previous, applied, now_ms(), by],
     )?;
     conn.execute(
         "UPDATE suggestions SET status='accepted', decided_at=?2 WHERE id=?1",
@@ -227,6 +233,124 @@ pub fn reset(conn: &Connection, id: i64) -> Result<()> {
     )?;
     tx.commit()?;
     Ok(())
+}
+
+/// Who decided each accepted suggestion: 'you' or 'auto' (missing: it was
+/// accepted before decisions were recorded, so no exact undo).
+pub fn decided_by(conn: &Connection, ids: &[i64]) -> Result<std::collections::HashMap<i64, String>> {
+    let mut out = std::collections::HashMap::new();
+    for part in ids.chunks(500) {
+        let q = vec!["?"; part.len()].join(",");
+        let mut st = conn.prepare(&format!(
+            "SELECT suggestion_id, decided_by FROM suggestion_decisions WHERE undone_at IS NULL AND suggestion_id IN ({q})"
+        ))?;
+        for r in st.query_map(rusqlite::params_from_iter(part.iter()), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+            let (k, v) = r?;
+            out.insert(k, v);
+        }
+    }
+    Ok(out)
+}
+
+/// 2.x undo: the catalogue value goes back to exactly what it was, and the
+/// suggestion is pending again. Refused when the value was changed since.
+pub fn undo(conn: &Connection, id: i64) -> Result<()> {
+    let dec: Option<(i64, String, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT d.track_id, d.field, d.previous_value, d.applied_value FROM suggestion_decisions d JOIN suggestions s ON s.id=d.suggestion_id \
+             WHERE d.suggestion_id=?1 AND d.undone_at IS NULL AND s.status='accepted'",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let Some((track_id, field, previous, applied)) = dec else {
+        return invalid("This was accepted before DJ Assistant kept the previous value, so it can't be undone exactly. Edit the track instead.");
+    };
+    let col = user_column(&field)?;
+    let now: Option<String> = conn
+        .query_row(&format!("SELECT CAST({col} AS TEXT) FROM track_user WHERE track_id=?1"), params![track_id], |r| r.get(0))
+        .optional()?
+        .flatten();
+    if now != applied {
+        return invalid(format!("The {field} has been changed since this was accepted, so it was left as it is."));
+    }
+    let mut p = UserFieldsPatch::default();
+    let num = |s: &Option<String>| s.as_deref().and_then(|v| v.parse::<f64>().ok());
+    match field.as_str() {
+        "title" => p.title = Some(previous.clone()),
+        "artist" => p.artist = Some(previous.clone()),
+        "album" => p.album = Some(previous.clone()),
+        "genre" => p.genre = Some(previous.clone()),
+        "year" => p.year = Some(num(&previous).map(|v| v as i64)),
+        "original_year" => p.original_year = Some(num(&previous).map(|v| v as i64)),
+        "bpm" => p.bpm = Some(num(&previous)),
+        "key" => p.key = Some(previous.clone()),
+        "version_label" => p.version_label = Some(previous.clone()),
+        "record_label" => p.record_label = Some(previous.clone()),
+        _ => return invalid("unknown field"),
+    }
+    library::update_user_fields(conn, &[track_id], &p)?;
+    conn.execute("UPDATE suggestions SET status='pending', decided_at=NULL WHERE id=?1", params![id])?;
+    conn.execute("UPDATE suggestion_decisions SET undone_at=?2 WHERE suggestion_id=?1", params![id, now_ms()])?;
+    Ok(())
+}
+
+/// "Back to review": a rejected suggestion is pending again.
+pub fn back_to_review(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute("UPDATE suggestions SET status='pending', decided_at=NULL WHERE id=?1", params![id])?;
+    Ok(())
+}
+
+fn still_pending(conn: &Connection, id: i64) -> bool {
+    conn.query_row("SELECT status='pending' FROM suggestions WHERE id=?1", params![id], |r| r.get::<_, bool>(0))
+        .unwrap_or(false)
+}
+
+/// Runs `f` on each id; returns (done, failed).
+pub fn many(conn: &Connection, ids: &[i64], f: impl Fn(&Connection, i64) -> Result<bool>) -> (usize, usize) {
+    let (mut ok, mut failed) = (0, 0);
+    for &id in ids {
+        match f(conn, id) {
+            Ok(true) => ok += 1,
+            Ok(false) => {}
+            Err(_) => failed += 1,
+        }
+    }
+    (ok, failed)
+}
+
+pub fn accept_many(conn: &Connection, ids: &[i64]) -> (usize, usize) {
+    many(conn, ids, |c, id| {
+        if !still_pending(c, id) {
+            return Ok(false);
+        }
+        accept_by(c, id, None, "you").map(|_| true)
+    })
+}
+
+pub fn reject_many(conn: &Connection, ids: &[i64]) -> (usize, usize) {
+    many(conn, ids, |c, id| {
+        if !still_pending(c, id) {
+            return Ok(false);
+        }
+        reject(c, id).map(|_| true)
+    })
+}
+
+pub fn undo_many(conn: &Connection, ids: &[i64]) -> (usize, usize) {
+    many(conn, ids, |c, id| undo(c, id).map(|_| true))
+}
+
+/// Undoes every automatic change still in place and unchanged.
+pub fn undo_auto(conn: &Connection) -> Result<(usize, usize)> {
+    let ids: Vec<i64> = conn
+        .prepare(
+            "SELECT d.suggestion_id FROM suggestion_decisions d JOIN suggestions s ON s.id=d.suggestion_id \
+             WHERE d.decided_by='auto' AND d.undone_at IS NULL AND s.status='accepted' ORDER BY d.at DESC",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    Ok(undo_many(conn, &ids))
 }
 
 #[cfg(test)]
