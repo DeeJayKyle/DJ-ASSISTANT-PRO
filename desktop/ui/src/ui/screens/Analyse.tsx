@@ -1,19 +1,21 @@
 // Analysis → Analyse (2.x analyse_screen.dart): one button for BPM and key
 // from Serato, energy on this computer, and the online analysers on many
-// tracks at once with the majority deciding the tags.
+// tracks at once. Their answers and this computer's BPM/key are combined into
+// one result per field; agreed results wait for review under Changes and
+// disagreements are flagged there. Offline, the online checks are queued.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Disc3, Flag, Globe, Square, Tag, Zap, type LucideIcon } from "lucide-react";
+import { CheckCheck, Disc3, Flag, Globe, Square, Tag, WifiOff, Zap, type LucideIcon } from "lucide-react";
 import { api, call } from "../../lib/api";
 import { dateTime } from "../../lib/format";
 import { bump, guard, setSetting, useApp, useVersion } from "../../lib/state";
-import type { JobState } from "../../lib/types";
+import type { JobState, OnlineQueue } from "../../lib/types";
 import { Btn, HintText, PageFrame, Panel, Progress, Select, Switch, askText } from "../kit";
 
 interface Analyser {
   id: string;
   name: string;
   gives: string;
-  key?: "spotify" | "discogs" | "youtube";
+  key?: "spotify" | "discogs" | "youtube" | "getsongbpm";
 }
 
 const ANALYSERS: Analyser[] = [
@@ -22,6 +24,7 @@ const ANALYSERS: Analyser[] = [
   { id: "spotify", name: "Spotify", gives: "Release year, album, artist genres. Needs a free developer key.", key: "spotify" },
   { id: "discogs", name: "Discogs", gives: "Style, original year, album and label. Needs a free personal token.", key: "discogs" },
   { id: "youtube", name: "YouTube Music", gives: "Release year, album, label. Free key, about 100 tracks a day.", key: "youtube" },
+  { id: "getsongbpm", name: "GetSongBPM", gives: "BPM and key, checked against this computer's analysis. Free key.", key: "getsongbpm" },
 ];
 
 const SCOPES: Record<string, string> = {
@@ -40,6 +43,8 @@ export function AnalyseScreen() {
   const target = useApp((s) => s.analyseTarget);
   const services = useApp((s) => s.services);
   const energyOn = useApp((s) => s.settings?.energy_analysis === true);
+  const autoApply = useApp((s) => s.settings?.online_auto_apply === true);
+  const [queue, setQueue] = useState<OnlineQueue | null>(null);
   const [scope, setScope] = useState(target ? "ids" : "new");
   const [job, setJob] = useState<JobState | null>(null);
   const [report, setReport] = useState<Report | null>(null);
@@ -49,6 +54,7 @@ export function AnalyseScreen() {
   useEffect(() => {
     call<Report | null>("analyse_report").then(setReport, () => undefined);
     call<{ using: string[] }>("serato_dirs_v2").then((d) => setSerato(d.using), () => undefined);
+    call<OnlineQueue>("online_queue_status").then(setQueue, () => undefined);
   }, [v]);
 
   useEffect(() => {
@@ -84,7 +90,14 @@ export function AnalyseScreen() {
   const setKey = async (a: Analyser) => {
     const value = await askText({
       title: `${a.name} key`,
-      label: a.key === "spotify" ? "Client ID:Client secret" : a.key === "discogs" ? "Discogs personal access token" : "YouTube Data API key",
+      label:
+        a.key === "spotify"
+          ? "Client ID:Client secret"
+          : a.key === "discogs"
+            ? "Discogs personal access token"
+            : a.key === "getsongbpm"
+              ? "GetSongBPM API key"
+              : "YouTube Data API key",
       ok: "Save",
     });
     if (value == null) return;
@@ -106,7 +119,7 @@ export function AnalyseScreen() {
   return (
     <PageFrame
       title="Analyse"
-      subtitle="BPM and key from Serato; genre, year, album and label from the online analysers, many tracks at once. The majority wins and is written into your files."
+      subtitle="BPM and key from Serato and this computer; genre, year, album, label, BPM and key from the online analysers. Everything is combined into one result per field, with how sure it is and which sources agree."
     >
       <div className="stack12">
         <Panel>
@@ -134,9 +147,32 @@ export function AnalyseScreen() {
             </div>
           </Panel>
         ) : null}
+        {queue && queue.queued > 0 ? (
+          <Panel>
+            <div className="row gap12">
+              <WifiOff size={22} color="var(--warn)" />
+              <div className="grow">
+                {`${queue.queued.toLocaleString()} track(s) wait for their online check. They kept this computer's results and are checked automatically when you're back online.`}
+              </div>
+              <Btn
+                onClick={
+                  live
+                    ? undefined
+                    : () =>
+                        void guard(async () => {
+                          const r = await call<{ started: boolean; reason?: string }>("online_queue_retry");
+                          if (!r.started) throw new Error(r.reason === "offline" ? "Still offline. The checks will run when the connection is back." : r.reason === "busy" ? "Another analysis is running; the queue runs after it." : "Nothing to check right now.");
+                        }, { done: "Checking the queued tracks online…", bump: true })
+                }
+              >
+                Check now
+              </Btn>
+            </div>
+          </Panel>
+        ) : null}
         <Panel
           title="Analysers"
-          subtitle="Every analyser that is on is asked about each track at the same time. For genre, year, album and label the answer most of them agree on wins. A tie changes nothing, and replacing a value you already have needs at least two analysers agreeing."
+          subtitle="Every analyser that is on is asked about each track, and its answers are combined with this computer's BPM and key. When most sources agree you get one suggestion with its confidence and sources. When they disagree (a tie, no clear majority, or the audio measured a different BPM or key) nothing is changed and the field is flagged under Changes → Disagree for you to pick. Replacing a value you already have needs at least two sources agreeing."
         >
           <Row icon={Disc3} name="Serato DJ (BPM and key)" gives={serato.length === 0 ? "No _Serato_ folder found. BPM and key tags in the files are used." : `Serato's own analysis from ${serato.join(", ")}`} on onChange={() => undefined} />
           <Row icon={Zap} name="Energy (this computer)" gives="1–10 energy from the audio, for crates and sorting." on={energyOn} onChange={live ? undefined : (x) => void setSetting("energy_analysis", x)} />
@@ -166,11 +202,21 @@ export function AnalyseScreen() {
             );
           })}
           <Row icon={Tag} name="OneTagger" gives="Beatport, Traxsource, Juno and more. Not available in this version." on={false} />
+          <div className="divider" />
+          <Row
+            icon={CheckCheck}
+            name="Apply agreed results automatically"
+            gives="Off: every result waits for your review under Changes. On: results all sources agree on are applied straight away (marked automatic, undoable). Disagreements always wait for you."
+            on={autoApply}
+            onChange={live ? undefined : (x) => void setSetting("online_auto_apply", x)}
+          />
           <div style={{ paddingTop: 8 }}>
             <HintText>
               {voters === 0
                 ? "Switch on at least one online analyser to fix genre, year and tags."
-                : `${voters} vote(s) per track. Changes are written straight into your music files and listed under Changes, where Undo puts the old value back.`}
+                : autoApply
+                  ? `${voters} vote(s) per track. Agreed results are applied straight away and listed under Changes, where Undo puts the old value back.`
+                  : `${voters} vote(s) per track. Results wait for your review under Changes → Waiting; disagreements are under Changes → Disagree.`}
             </HintText>
           </div>
         </Panel>

@@ -6,7 +6,7 @@ use crate::api::{arg, lock, App};
 use crate::db;
 use crate::error::{invalid, Error, Result};
 use crate::serato_crates::{self, Backups, SeratoLib};
-use crate::{analyse, file_sync, removal, serato_tree, suggest};
+use crate::{analyse, file_sync, jobs, removal, serato_tree, suggest};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -28,6 +28,7 @@ const FLAGS: &[&str] = &[
     "energy_analysis",
     "energy_to_comment",
     "watch_enabled",
+    "online_auto_apply",
 ];
 
 fn home() -> Option<PathBuf> {
@@ -79,6 +80,57 @@ impl App {
         };
         let (online, secrets) = (self.online.clone(), self.secrets.clone());
         self.jobs.start("online", false, move |ctl, p| analyse::run(&plan, online.as_ref(), secrets.as_ref(), ctl, p))
+    }
+
+    /// Runs the online checks that waited for a connection, if there are any
+    /// and the internet can be reached. Called on a timer by the desktop app
+    /// and when the UI sees the connection come back.
+    pub fn retry_online_queue(&self) -> Result<Value> {
+        let ids = {
+            let conn = lock(&self.conn);
+            let ids = crate::consensus::queued_ids(&conn)?;
+            if ids.is_empty() {
+                return Ok(json!({"started": false, "queued": 0}));
+            }
+            if crate::consensus::active_analysers(&conn, self.secrets.as_ref(), false)?.is_empty() {
+                return Ok(json!({"started": false, "queued": ids.len(), "reason": "no online sources are switched on"}));
+            }
+            ids
+        };
+        if self.jobs.running("online") {
+            return Ok(json!({"started": false, "queued": ids.len(), "reason": "busy"}));
+        }
+        db::set_setting(&lock(&self.conn), "online_queue_last_try", &crate::db::now_ms().to_string())?;
+        if !self.online.reachable() {
+            return Ok(json!({"started": false, "queued": ids.len(), "reason": "offline"}));
+        }
+        let (db_path, online, secrets) = (self.db_path.clone(), self.online.clone(), self.secrets.clone());
+        let n = ids.len();
+        self.jobs.start("online", false, move |ctl, p| {
+            jobs::set_total(p, ids.len() as u64);
+            jobs::message(p, "Back online: running the checks that waited for a connection…");
+            let shared = std::sync::Mutex::new(db::open(&db_path)?);
+            let pp = p.clone();
+            let tick = move |ok: bool, msg: &str| {
+                jobs::tick(&pp, ok);
+                if !msg.is_empty() {
+                    jobs::message(&pp, msg);
+                }
+            };
+            let r = crate::consensus::analyse_online(&shared, online.as_ref(), secrets.as_ref(), &ids, &Default::default(), false, ctl, &tick)?;
+            let summary = format!(
+                "Checked {} queued track(s) online: {} change(s) wait for your review{}{}.",
+                r.tracks - r.queued,
+                r.fields,
+                if r.conflicts > 0 { format!(", {} field(s) where the sources disagree", r.conflicts) } else { String::new() },
+                if r.queued > 0 { format!(", {} still waiting for a connection", r.queued) } else { String::new() },
+            );
+            let mut s = jobs::lock(p);
+            s.message = Some(summary.clone());
+            s.result = Some(json!({"summary": summary, "checked": r.tracks - r.queued, "suggested": r.fields, "conflicts": r.conflicts, "queued": r.queued}));
+            Ok(())
+        })?;
+        Ok(json!({"started": true, "queued": n}))
     }
 
     /// Writes queued catalogue changes into the files in the background.
@@ -142,6 +194,7 @@ impl App {
             "premium_ui": flag(&conn, "premium_ui", false)?,
             "auto_prep": crate::autoprep::enabled(&conn)?,
             "energy_analysis": flag(&conn, "energy_analysis", true)?,
+            "online_auto_apply": flag(&conn, "online_auto_apply", false)?,
             "energy_to_comment": flag(&conn, "energy_to_comment", false)?,
             "serato_dir": db::get_setting(&conn, "serato_dir")?.unwrap_or_default(),
             "folder_crates": db::get_setting(&conn, "folder_crates")?.and_then(|v| serde_json::from_str::<Vec<i64>>(&v).ok()).unwrap_or_default(),
@@ -438,6 +491,21 @@ impl App {
                 json!({"started": "online"})
             }
             "analyse_report" => json!(analyse::last_report(&lock(&self.conn))?),
+            // ---------- combined results, disagreements, offline queue ----------
+            "outcome_conflicts" => json!(crate::combine::conflicts(&lock(&self.conn), arg::<Option<i64>>(a, "limit")?.unwrap_or(500))?),
+            "outcome_counts" => crate::combine::counts(&lock(&self.conn))?,
+            "track_outcomes" => json!(crate::combine::for_track(&lock(&self.conn), arg(a, "id")?)?),
+            "outcome_choose" => {
+                let id = crate::combine::choose(&lock(&self.conn), arg(a, "track_id")?, &arg::<String>(a, "field")?, &arg::<String>(a, "value")?)?;
+                let _ = self.start_file_sync();
+                json!({"suggestion_id": id})
+            }
+            "outcome_dismiss" => {
+                crate::combine::dismiss(&lock(&self.conn), arg(a, "track_id")?, &arg::<String>(a, "field")?)?;
+                json!({"ok": true})
+            }
+            "online_queue_status" => crate::consensus::queue_status(&lock(&self.conn))?,
+            "online_queue_retry" => self.retry_online_queue()?,
             "analysers" => {
                 let conn = lock(&self.conn);
                 json!(crate::consensus::active_analysers(&conn, self.secrets.as_ref(), false)?)

@@ -99,6 +99,20 @@ export function Shell() {
     return () => window.removeEventListener("resize", f);
   }, []);
 
+  // ---- back online: run the online checks that waited for a connection
+  // (the desktop core also retries on its own every two minutes)
+  useEffect(() => {
+    const f = () => {
+      void call<{ started: boolean }>("online_queue_retry")
+        .then((r) => {
+          if (r.started) toast("Back online: checking the tracks that waited for their online check.");
+        })
+        .catch(() => undefined);
+    };
+    window.addEventListener("online", f);
+    return () => window.removeEventListener("online", f);
+  }, []);
+
   // ---- scan and job progress: toasts when they finish, catalogue refresh
   useEffect(() => {
     let stop = false;

@@ -5,8 +5,11 @@
 //! 2. **Serato**: BPM and key from Serato DJ's own database (no audio read).
 //! 3. **This computer**: a 1–10 energy score (switchable), and BPM/key for
 //!    tracks Serato hasn't analysed, alongside steps 4–5.
-//! 4. **Online analysers**: only tracks still missing something; the
-//!    majority decides genre, year, album and label (consensus.rs).
+//! 4. **Online analysers**: only tracks still missing something. Their
+//!    answers and this computer's BPM/key are combined into one outcome per
+//!    field (combine.rs): agreed values wait for review under Changes,
+//!    disagreements are flagged, and without a connection the online check is
+//!    queued and runs once the computer is back online.
 //! 5. **Write**: every change goes into the music files and then Serato's
 //!    library.
 //!
@@ -95,7 +98,9 @@ pub fn online_scope(conn: &Connection, scope: &str, ids: &[i64]) -> Result<Vec<i
             "SELECT t.id FROM tracks t LEFT JOIN track_user u ON u.track_id=t.id \
              WHERE t.id NOT IN (SELECT track_id FROM catalog_checked WHERE checked_at>?1) \
              AND (NULLIF(TRIM(COALESCE(u.genre, t.genre)), '') IS NULL OR COALESCE(u.year, t.year) IS NULL \
-             OR NULLIF(TRIM(COALESCE(u.album, t.album)), '') IS NULL OR NULLIF(TRIM(COALESCE(u.record_label, t.label)), '') IS NULL) ORDER BY t.id",
+             OR NULLIF(TRIM(COALESCE(u.album, t.album)), '') IS NULL OR NULLIF(TRIM(COALESCE(u.record_label, t.label)), '') IS NULL \
+             OR COALESCE(u.bpm, t.bpm_tag) IS NULL OR NULLIF(TRIM(COALESCE(u.musical_key, t.key_tag)), '') IS NULL \
+             OR t.id IN (SELECT track_id FROM online_queue)) ORDER BY t.id",
         )?
         .query_map([since], |r| r.get(0))?
         .collect::<std::result::Result<_, _>>()?;
@@ -293,15 +298,21 @@ pub fn run(plan: &Plan, online: &dyn Online, secrets: &dyn Secrets, ctl: &ScanCo
                 }
             };
             let r = consensus::analyse_online(&shared, online, secrets, &online_ids, &Default::default(), plan.scope != "all", ctl, &tick)?;
-            steps.push(format!(
-                "{} online analyser(s) checked {} track(s) and fixed {} tag(s) on {} track(s){}{}",
-                voters.len(),
-                r.tracks,
-                r.fields,
-                r.changed,
-                if r.no_match > 0 { format!(" ({} not found online)", r.no_match) } else { String::new() },
-                if r.album_hits > 0 { format!("; {} answered from their album", r.album_hits) } else { String::new() },
-            ));
+            if r.offline && r.queued == r.tracks {
+                steps.push(format!("offline: kept this computer's results and queued {} online check(s) for when you're connected", r.queued));
+            } else {
+                steps.push(format!(
+                    "{} online analyser(s) checked {} track(s): {} change(s) on {} track(s) wait for your review{}{}{}{}",
+                    voters.len(),
+                    r.tracks - r.queued,
+                    r.fields,
+                    r.changed,
+                    if r.conflicts > 0 { format!("; {} field(s) where the sources disagree", r.conflicts) } else { String::new() },
+                    if r.no_match > 0 { format!(" ({} not found online)", r.no_match) } else { String::new() },
+                    if r.album_hits > 0 { format!("; {} answered from their album", r.album_hits) } else { String::new() },
+                    if r.queued > 0 { format!("; {} queued until you're connected", r.queued) } else { String::new() },
+                ));
+            }
             if !r.errors.is_empty() {
                 steps.push(format!("problems: {}", r.errors.iter().take(3).cloned().collect::<Vec<_>>().join("; ")));
             }

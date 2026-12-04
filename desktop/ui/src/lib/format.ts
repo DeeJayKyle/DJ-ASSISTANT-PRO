@@ -141,3 +141,9 @@ export function videoSummary(t: { width: number | null; height: number | null; v
   ].filter(Boolean);
   return parts.length ? parts.join(" · ") : "Video";
 }
+
+/** A list of sources in plain English: "Deezer, Spotify and This computer". */
+export function sourceNames(sources: string[]): string {
+  if (sources.length <= 1) return sources[0] ?? "";
+  return `${sources.slice(0, -1).join(", ")} and ${sources[sources.length - 1]}`;
+}
