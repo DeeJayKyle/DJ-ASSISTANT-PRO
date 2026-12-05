@@ -493,6 +493,32 @@ CREATE INDEX IF NOT EXISTS idx_tracks_year ON tracks(year);
 CREATE INDEX IF NOT EXISTS idx_tracks_bitrate ON tracks(bitrate_kbps);
 CREATE INDEX IF NOT EXISTS idx_suggestions_track ON suggestions(track_id, status);
 "#,
+    // 11 (rebuild 3.0): one combined outcome per field from this computer's
+    // analysis and the online sources (combine.rs), and the tracks whose
+    // online check waits for a connection.
+    r#"
+CREATE TABLE IF NOT EXISTS field_outcomes (
+    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    field TEXT NOT NULL,
+    value TEXT,
+    current_value TEXT,
+    confidence REAL NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('agreed','single','conflict','local_only')),
+    sources_json TEXT NOT NULL,
+    online_checked INTEGER NOT NULL DEFAULT 0,
+    suggestion_id INTEGER,
+    dismissed_at INTEGER,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (track_id, field)
+);
+CREATE INDEX IF NOT EXISTS idx_field_outcomes_status ON field_outcomes(status, dismissed_at);
+CREATE TABLE IF NOT EXISTS online_queue (
+    track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+    queued_at INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0
+);
+"#,
 ];
 
 /// Highest schema version this build understands.

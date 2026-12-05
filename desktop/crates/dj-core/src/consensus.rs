@@ -21,7 +21,19 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-pub const VOTE_FIELDS: &[&str] = &["genre", "year", "album", "record_label"];
+pub const VOTE_FIELDS: &[&str] = &["genre", "year", "album", "record_label", "bpm", "key"];
+
+/// Fields every track of one album shares (answers are reused across it).
+pub const ALBUM_FIELDS: &[&str] = &["genre", "year", "album", "record_label"];
+
+/// Whether an error from an online source means there is no connection
+/// (as opposed to the service answering with a problem).
+pub fn is_offline_error(e: &str) -> bool {
+    let e = e.to_ascii_lowercase();
+    ["network error", "timed out", "timeout", "dns", "connection refused", "connection reset", "no route", "unreachable", "failed to lookup", "connect"]
+        .iter()
+        .any(|k| e.contains(k))
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Vote {
@@ -75,6 +87,11 @@ pub fn vote_key(field: &str, v: &str) -> String {
     let f = fold(v);
     match field {
         "genre" => genre_key(v),
+        "bpm" => match v.trim().parse::<f64>() {
+            Ok(b) if b > 0.0 => format!("{}", b.round() as i64),
+            _ => words(&f),
+        },
+        "key" => crate::analysis::normalize_key(v).unwrap_or_else(|| words(&f)),
         "year" | "original_year" => {
             let b = v.as_bytes();
             (0..b.len().saturating_sub(3))
@@ -148,18 +165,20 @@ fn year(date: &Option<String>) -> Option<i64> {
 
 #[derive(Debug, Clone)]
 struct Track {
-
     artist: String,
     title: String,
     duration_ms: Option<i64>,
     current: HashMap<&'static str, Option<String>>,
+    /// This computer's own measurement of the audio: (BPM, Camelot key).
+    local: (Option<f64>, Option<String>),
 }
 
 fn load(conn: &Connection, id: i64) -> Result<Option<Track>> {
     let r = conn
         .query_row(
             "SELECT COALESCE(u.title,t.title), COALESCE(u.artist,t.artist), COALESCE(u.album,t.album), COALESCE(u.genre,t.genre), \
-             COALESCE(u.year,t.year), COALESCE(u.record_label,t.label), t.duration_ms FROM tracks t LEFT JOIN track_user u ON u.track_id=t.id WHERE t.id=?1",
+             COALESCE(u.year,t.year), COALESCE(u.record_label,t.label), t.duration_ms, COALESCE(u.bpm,t.bpm_tag), keynorm(COALESCE(u.musical_key,t.key_tag)), \
+             a.bpm, a.camelot FROM tracks t LEFT JOIN track_user u ON u.track_id=t.id LEFT JOIN analysis a ON a.track_id=t.id WHERE t.id=?1",
             [id],
             |r| {
                 Ok((
@@ -170,11 +189,15 @@ fn load(conn: &Connection, id: i64) -> Result<Option<Track>> {
                     r.get::<_, Option<i64>>(4)?,
                     r.get::<_, Option<String>>(5)?,
                     r.get::<_, Option<i64>>(6)?,
+                    r.get::<_, Option<f64>>(7)?,
+                    r.get::<_, Option<String>>(8)?,
+                    r.get::<_, Option<f64>>(9)?,
+                    r.get::<_, Option<String>>(10)?,
                 ))
             },
         )
         .optional()?;
-    let Some((title, artist, album, genre, yr, label, dur)) = r else { return Ok(None) };
+    let Some((title, artist, album, genre, yr, label, dur, bpm, key, a_bpm, a_key)) = r else { return Ok(None) };
     let (Some(a), Some(t)) = (artist.filter(|s| !s.trim().is_empty()), title.filter(|s| !s.trim().is_empty())) else {
         return Ok(None);
     };
@@ -183,7 +206,10 @@ fn load(conn: &Connection, id: i64) -> Result<Option<Track>> {
     current.insert("year", yr.map(|y| y.to_string()));
     current.insert("album", album);
     current.insert("record_label", label);
-    Ok(Some(Track { artist: a, title: t, duration_ms: dur, current }))
+    current.insert("bpm", bpm.map(crate::file_sync::num_text));
+    current.insert("key", key);
+    let local = (a_bpm.filter(|b| *b > 0.0), a_key.filter(|k| !k.trim().is_empty()));
+    Ok(Some(Track { artist: a, title: t, duration_ms: dur, current, local }))
 }
 
 /// The analysers the DJ switched on (and gave a key, where one is needed).
@@ -205,6 +231,9 @@ pub fn active_analysers(conn: &Connection, secrets: &dyn Secrets, one_tagger: bo
     }
     if on("discogs")? && secrets.get("discogs").is_some() {
         out.push("Discogs".into());
+    }
+    if on("getsongbpm")? && secrets.get("getsongbpm").is_some() {
+        out.push("GetSongBPM".into());
     }
     if one_tagger {
         out.push("OneTagger".into());
@@ -248,6 +277,24 @@ fn catalog_votes(t: &Track, found: &[CatalogMatch]) -> Vec<Vote> {
         if let Some(l) = m.label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             out.push(vote(&m.source, "record_label", l));
         }
+        if let Some(b) = m.bpm.and_then(|b| suggest::catalog_bpm(b, t.local.0)) {
+            out.push(vote(&m.source, "bpm", crate::file_sync::num_text(b.0)));
+        }
+        if let Some(k) = m.key.as_deref().and_then(crate::analysis::normalize_key) {
+            out.push(vote(&m.source, "key", k));
+        }
+    }
+    out
+}
+
+/// This computer's own measurement, as votes beside the online sources.
+fn local_votes(t: &Track) -> Vec<Vote> {
+    let mut out = vec![];
+    if let Some(b) = t.local.0 {
+        out.push(vote(crate::combine::LOCAL, "bpm", crate::file_sync::num_text((b * 100.0).round() / 100.0)));
+    }
+    if let Some(k) = t.local.1.as_deref().and_then(crate::analysis::normalize_key) {
+        out.push(vote(crate::combine::LOCAL, "key", k));
     }
     out
 }
@@ -284,9 +331,13 @@ fn musicbrainz_votes(t: &Track, recs: &[MbRecording]) -> Vec<Vote> {
 /// The fields each analyser can give.
 fn source_fields(name: &str) -> &'static [&'static str] {
     match name {
-        "Apple Music" | "Spotify" => &["genre", "year", "album"],
+        "Apple Music" => &["genre", "year", "album"],
+        "Spotify" => &["genre", "year", "album", "bpm", "key"],
+        "Deezer" => &["genre", "year", "album", "record_label", "bpm"],
         "YouTube Music" => &["year", "album", "record_label"],
-        _ => &["genre", "year", "album", "record_label"],
+        "GetSongBPM" => &["bpm", "key"],
+        "OneTagger" => VOTE_FIELDS,
+        _ => ALBUM_FIELDS,
     }
 }
 
@@ -355,6 +406,12 @@ pub struct ConsensusResult {
     pub album_hits: usize,
     pub skipped_asks: usize,
     pub errors: Vec<String>,
+    /// Fields where the sources disagreed (flagged for the DJ).
+    pub conflicts: usize,
+    /// Tracks whose online check waits for a connection.
+    pub queued: usize,
+    /// No connection was found during the run.
+    pub offline: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -366,6 +423,7 @@ enum Src {
     Discogs,
     YouTube,
     Apple,
+    GetSongBpm,
 }
 
 impl Src {
@@ -378,6 +436,7 @@ impl Src {
             Src::Discogs => &["Discogs"],
             Src::YouTube => &["YouTube Music"],
             Src::Apple => &["Apple Music"],
+            Src::GetSongBpm => &["GetSongBPM"],
         }
     }
     fn fields(self) -> HashSet<&'static str> {
@@ -389,6 +448,7 @@ struct Run<'a> {
     online: &'a dyn Online,
     spotify: Option<String>,
     discogs: Option<String>,
+    getsongbpm: Option<String>,
     youtube_key: Option<String>,
     youtube: Mutex<bool>,
     tiers: Vec<Vec<Src>>,
@@ -409,6 +469,7 @@ impl Run<'_> {
             Src::Spotify => catalog_votes(t, &o.spotify_lookup(self.spotify.as_deref().unwrap_or(""), &t.artist, &t.title)?),
             Src::Discogs => catalog_votes(t, &o.discogs_lookup(self.discogs.as_deref().unwrap_or(""), &t.artist, &t.title)?),
             Src::MusicBrainz => musicbrainz_votes(t, &o.musicbrainz_recordings(&t.artist, &t.title)?),
+            Src::GetSongBpm => catalog_votes(t, &o.getsongbpm_lookup(self.getsongbpm.as_deref().unwrap_or(""), &t.artist, &t.title)?),
             Src::YouTube => {
                 if !*self.youtube.lock().unwrap() {
                     return Ok(vec![]);
@@ -448,7 +509,11 @@ impl Run<'_> {
             .filter(|v| v.field == "album" && v.source != "OneTagger" && vote_key("album", &v.value) == want)
             .map(|v| v.source.as_str())
             .collect();
-        let keep: Vec<Vote> = votes.iter().filter(|v| found.contains(v.source.as_str())).cloned().collect();
+        let keep: Vec<Vote> = votes
+            .iter()
+            .filter(|v| found.contains(v.source.as_str()) && ALBUM_FIELDS.contains(&v.field.as_str()))
+            .cloned()
+            .collect();
         if keep.is_empty() {
             return;
         }
@@ -461,7 +526,7 @@ impl Run<'_> {
     }
 
     fn collect(&self, conn: &Mutex<Connection>, t: &Track, one_tagger: Option<&BTreeMap<String, String>>) -> (Vec<Vote>, Vec<String>) {
-        let mut votes = vec![];
+        let mut votes = local_votes(t);
         let mut errors = vec![];
         if let Some(ot) = one_tagger {
             for f in VOTE_FIELDS {
@@ -473,7 +538,10 @@ impl Run<'_> {
             }
         }
         let mut answered: HashSet<String> = HashSet::new();
-        if let Some(k) = album_key(&t.artist, t.current["album"].as_deref()) {
+        // an album answer covers only album-wide fields: reuse it when the
+        // track's BPM and key don't need the same sources
+        let measured_open = t.current["bpm"].is_none() || t.current["key"].is_none();
+        if let Some(k) = album_key(&t.artist, t.current["album"].as_deref()).filter(|_| !measured_open) {
             if let Some(known) = self.saved_album(conn, &k) {
                 *self.hits.lock().unwrap() += 1;
                 answered.extend(known.iter().map(|v| v.source.clone()));
@@ -550,8 +618,57 @@ pub fn apply_verdict(conn: &Connection, track_id: i64, v: &Verdict, current: Opt
     Ok(true)
 }
 
-/// Runs the analysers on `ids` and applies the majority. Every finished
-/// track is remembered (catalog_checked), so a cancelled run resumes.
+/// Puts tracks on the list of online checks that wait for a connection.
+pub fn queue_online(conn: &Connection, ids: &[i64], reason: &str) -> Result<usize> {
+    let mut n = 0;
+    for id in ids {
+        n += conn.execute(
+            "INSERT INTO online_queue(track_id, queued_at, reason, attempts) VALUES (?1, ?2, ?3, 0)
+             ON CONFLICT(track_id) DO UPDATE SET reason=excluded.reason, attempts=online_queue.attempts+1",
+            params![id, now_ms(), reason],
+        )?;
+    }
+    Ok(n)
+}
+
+/// Tracks still waiting for their online check (present on disk).
+pub fn queued_ids(conn: &Connection) -> Result<Vec<i64>> {
+    let v = conn
+        .prepare("SELECT q.track_id FROM online_queue q JOIN tracks t ON t.id=q.track_id WHERE t.presence='present' AND t.removed_at IS NULL ORDER BY q.queued_at, q.track_id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    Ok(v)
+}
+
+pub fn queue_status(conn: &Connection) -> Result<serde_json::Value> {
+    let (n, oldest): (i64, Option<i64>) = conn.query_row("SELECT COUNT(*), MIN(queued_at) FROM online_queue", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let last = crate::db::get_setting(conn, "online_queue_last_try")?.and_then(|v| v.parse::<i64>().ok());
+    Ok(serde_json::json!({"queued": n, "oldest": oldest, "last_try": last}))
+}
+
+/// Saves this computer's own BPM/key for tracks whose online check has to
+/// wait, so every track has a (local) result straight away.
+fn record_local_only(conn: &Connection, ids: &[i64]) -> Result<()> {
+    for id in ids {
+        let Some(t) = load(conn, *id)? else { continue };
+        let votes = local_votes(&t);
+        for f in crate::combine::MEASURED {
+            let cur = t.current[f].as_deref();
+            if let Some(o) = crate::combine::combine(f, &votes, cur.is_some(), false) {
+                crate::combine::record(conn, *id, &o, cur)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Runs the analysers on `ids` and combines their answers with this
+/// computer's own analysis into one outcome per field (combine.rs): agreed
+/// values become suggestions for review, disagreements are flagged.
+/// Every finished track is remembered (catalog_checked), so a cancelled run
+/// resumes. Without a connection the tracks keep their local results and are
+/// queued (online_queue); `retry_online_queue` checks them once reconnected.
+#[allow(clippy::too_many_arguments)]
 pub fn analyse_online(
     conn: &Mutex<Connection>,
     online: &dyn Online,
@@ -562,7 +679,7 @@ pub fn analyse_online(
     ctl: &crate::scanner::ScanControl,
     tick: &(dyn Fn(bool, &str) + Sync),
 ) -> Result<ConsensusResult> {
-    let (spotify, discogs, yt, catalogs, mb) = {
+    let (spotify, discogs, yt, gsb, catalogs, mb) = {
         let c = conn.lock().unwrap();
         c.execute_batch("CREATE TABLE IF NOT EXISTS online_album_votes (album_key TEXT PRIMARY KEY, votes_json TEXT NOT NULL, saved_at INTEGER NOT NULL)")?;
         let on = |s: &str| suggest::service_enabled(&c, s);
@@ -570,10 +687,21 @@ pub fn analyse_online(
             if on("spotify")? { secrets.get("spotify") } else { None },
             if on("discogs")? { secrets.get("discogs") } else { None },
             if on("youtube")? { secrets.get("youtube") } else { None },
+            if on("getsongbpm")? { secrets.get("getsongbpm") } else { None },
             on("catalogs")?,
             on("musicbrainz")?,
         )
     };
+    // no connection at all: keep the local results, check online later
+    if !online.reachable() {
+        let c = conn.lock().unwrap();
+        record_local_only(&c, ids)?;
+        let queued = queue_online(&c, ids, "offline")?;
+        for _ in ids {
+            tick(true, "Offline: online checks will run when you're connected");
+        }
+        return Ok(ConsensusResult { tracks: ids.len(), queued, offline: true, ..Default::default() });
+    }
     let split = catalogs && online.separate_catalogs();
     let mut tiers: Vec<Vec<Src>> = vec![];
     let mut first = vec![];
@@ -586,6 +714,9 @@ pub fn analyse_online(
     tiers.push(first);
     if mb {
         tiers.push(vec![Src::MusicBrainz]);
+    }
+    if gsb.is_some() {
+        tiers.push(vec![Src::GetSongBpm]);
     }
     if discogs.is_some() {
         tiers.push(vec![Src::Discogs]);
@@ -600,6 +731,7 @@ pub fn analyse_online(
         online,
         spotify,
         discogs,
+        getsongbpm: gsb,
         youtube_key: yt,
         youtube: Mutex::new(true),
         tiers,
@@ -612,16 +744,33 @@ pub fn analyse_online(
     let res = Mutex::new(ConsensusResult::default());
     let next = Mutex::new(0usize);
     let done = Mutex::new(0usize);
+    // tracks in a row that found no connection; after 3 the rest are queued
+    let offline_streak = Mutex::new(0usize);
     let one = |id: i64| -> Result<()> {
         let t = load(&conn.lock().unwrap(), id)?;
         let Some(t) = t else {
             tick(false, "");
             return Ok(());
         };
+        if *offline_streak.lock().unwrap() >= 3 {
+            let c = conn.lock().unwrap();
+            record_local_only(&c, &[id])?;
+            queue_online(&c, &[id], "offline")?;
+            drop(c);
+            let mut r = res.lock().unwrap();
+            r.tracks += 1;
+            r.queued += 1;
+            r.offline = true;
+            drop(r);
+            tick(true, &format!("Offline: {} - {} waits for its online check", t.artist, t.title));
+            return Ok(());
+        }
         let akey = album_key(&t.artist, t.current["album"].as_deref());
         let lock = akey.as_ref().map(|k| run.album_locks.lock().unwrap().entry(k.clone()).or_default().clone());
         let _g = lock.as_ref().map(|l| l.lock().unwrap());
         let (votes, errors) = run.collect(conn, &t, one_tagger.get(&id));
+        let online_votes = votes.iter().any(|v| v.source != crate::combine::LOCAL);
+        let no_connection = !online_votes && !errors.is_empty() && errors.iter().all(|e| is_offline_error(e));
         {
             let mut r = res.lock().unwrap();
             for e in &errors {
@@ -631,31 +780,51 @@ pub fn analyse_online(
             }
             r.tracks += 1;
         }
-        let ok = if votes.is_empty() {
+        if no_connection {
+            *offline_streak.lock().unwrap() += 1;
+            let c = conn.lock().unwrap();
+            record_local_only(&c, &[id])?;
+            queue_online(&c, &[id], "offline")?;
+            drop(c);
+            let mut r = res.lock().unwrap();
+            r.queued += 1;
+            r.offline = true;
+            drop(r);
+            tick(true, &format!("Offline: {} - {} waits for its online check", t.artist, t.title));
+            return Ok(());
+        }
+        *offline_streak.lock().unwrap() = 0;
+        if !online_votes {
             res.lock().unwrap().no_match += 1;
-            errors.is_empty()
-        } else {
+        }
+        let ok = online_votes || errors.is_empty();
+        {
             let c = conn.lock().unwrap();
             let mut changed = false;
             for f in VOTE_FIELDS {
                 let cur = t.current[f].as_deref();
-                let fv: Vec<Vote> = votes.iter().filter(|x| x.field == *f).cloned().collect();
-                if let Some(v) = decide(f, &fv, cur.map(|c| !c.trim().is_empty()).unwrap_or(false)) {
-                    if apply_verdict(&c, id, &v, cur)? {
-                        res.lock().unwrap().fields += 1;
-                        changed = true;
-                    }
+                let has = cur.map(|c| !c.trim().is_empty()).unwrap_or(false);
+                let Some(o) = crate::combine::combine(f, &votes, has, true) else { continue };
+                match o.kind {
+                    crate::combine::Kind::Conflict => res.lock().unwrap().conflicts += 1,
+                    crate::combine::Kind::Agreed | crate::combine::Kind::Single => {}
+                    crate::combine::Kind::LocalOnly => {}
+                }
+                if crate::combine::record(&c, id, &o, cur)?.is_some() {
+                    res.lock().unwrap().fields += 1;
+                    changed = true;
                 }
             }
-            drop(c);
             if changed {
                 res.lock().unwrap().changed += 1;
             }
-            if let Some(k) = &akey {
+            c.execute("DELETE FROM online_queue WHERE track_id=?1", [id])?;
+        }
+        if let Some(k) = &akey {
+            if online_votes {
                 run.put_album(conn, k, t.current["album"].as_deref().unwrap_or(""), &votes);
             }
-            true
-        };
+        }
         conn.lock().unwrap().execute(
             "INSERT INTO catalog_checked(track_id, checked_at) VALUES (?1, ?2) ON CONFLICT(track_id) DO UPDATE SET checked_at=excluded.checked_at",
             params![id, now_ms()],
@@ -719,6 +888,18 @@ mod tests {
         assert_eq!(d.agree.len(), 2);
         assert_eq!(decide("year", &[v("A", "year", "2019-05-03"), v("B", "year", "2019")], true).unwrap().value, "2019");
         assert_eq!(vote_key("record_label", "Defected Records Ltd"), "defected");
+    }
+
+    #[test]
+    fn bpm_and_key_compare_loosely_and_offline_errors_are_recognised() {
+        assert_eq!(vote_key("bpm", "127.96"), vote_key("bpm", "128"));
+        assert_ne!(vote_key("bpm", "64"), vote_key("bpm", "128"));
+        assert_eq!(vote_key("key", "Am"), "8A");
+        assert_eq!(vote_key("key", "8A"), vote_key("key", "A minor"));
+        assert!(is_offline_error("network error: dns lookup failed"));
+        assert!(is_offline_error("network error: timed out"));
+        assert!(!is_offline_error("Invalid API key (HTTP 401)"));
+        assert!(!is_offline_error("the service is busy (rate limited); try again in a minute"));
     }
 
     #[test]

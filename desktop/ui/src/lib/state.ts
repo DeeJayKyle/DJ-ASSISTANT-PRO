@@ -36,6 +36,8 @@ export interface SettingsV2 {
   key_notation: "camelot" | "musical";
   auto_prep: boolean;
   energy_analysis: boolean;
+  /** Agreed online results apply by themselves (undoable); off = everything waits for review. */
+  online_auto_apply?: boolean;
   energy_to_comment: boolean;
   serato_dir: string;
   folder_crates: number[];

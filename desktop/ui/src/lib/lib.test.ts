@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bytes, camelotToMusical, duration, musicalToCamelot, plural } from "./format";
+import { bytes, camelotToMusical, duration, musicalToCamelot, plural, sourceNames } from "./format";
 import { cleanRuleSet } from "./rules";
 import { luminance } from "./state";
 import type { FieldInfo } from "./types";
@@ -15,6 +15,12 @@ describe("format", () => {
     expect(plural(2, "track")).toBe("2 tracks");
     expect(duration(61000)).toMatch(/1:01/);
     expect(bytes(2048)).toMatch(/KB/);
+  });
+  it("lists sources in plain English", () => {
+    expect(sourceNames([])).toBe("");
+    expect(sourceNames(["Deezer"])).toBe("Deezer");
+    expect(sourceNames(["Deezer", "Spotify"])).toBe("Deezer and Spotify");
+    expect(sourceNames(["This computer", "Deezer", "Spotify"])).toBe("This computer, Deezer and Spotify");
   });
   it("converts keys both ways", () => {
     expect(camelotToMusical("8A")).toBe("Am");

@@ -422,6 +422,7 @@ impl App {
                     "auto_prep": crate::autoprep::enabled(&conn)?,
                     "ui_prefs": db::get_setting(&conn, "ui_prefs")?.and_then(|v| serde_json::from_str::<Value>(&v).ok()).unwrap_or_else(|| json!({})),
                     "auto_fix_min": crate::autoprep::min_confidence(&conn)?,
+                    "online_auto_apply": crate::combine::auto_apply(&conn)?,
                     "ai_provider": db::get_setting(&conn, "ai_provider")?.unwrap_or_else(|| "off".into()),
                 })
             }
@@ -560,6 +561,7 @@ impl App {
                     | "scan_video"
                     | "premium_ui"
                     | "auto_prep"
+                    | "online_auto_apply"
                     | "watch_enabled" => {
                         db::set_setting(
                             &conn,

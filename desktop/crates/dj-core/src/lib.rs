@@ -16,6 +16,7 @@ pub mod api_v1;
 pub mod api_v2;
 pub mod assistant;
 pub mod autoprep;
+pub mod combine;
 pub mod consensus;
 pub mod crate_tree;
 pub mod crates;

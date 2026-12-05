@@ -1,15 +1,18 @@
 // Analysis → Changes (2.x SuggestionsScreen): every change the analysers
-// made, with every source's vote, undoable one by one or in batches; and the
-// few findings that wait for a decision.
+// made, with every source's vote, undoable one by one or in batches; the
+// results waiting for review; and the fields where the sources disagree,
+// for the DJ to pick a value.
 import { useEffect, useState } from "react";
-import { Pencil, Undo2, WandSparkles, X } from "lucide-react";
+import { Pencil, Scale, Undo2, WandSparkles, X } from "lucide-react";
 import { api, call } from "../../lib/api";
-import { plural } from "../../lib/format";
+import { plural, sourceNames } from "../../lib/format";
 import { guard, toast, useApp, useVersion, userLimit } from "../../lib/state";
-import type { Suggestion } from "../../lib/types";
-import { Btn, Checkbox, EmptyState, IconBtn, PageFrame, Pill, PlainSelect, Segmented, Slider, askText } from "../kit";
+import type { FieldOutcome, Suggestion } from "../../lib/types";
+import { Btn, Checkbox, EmptyState, HintText, IconBtn, PageFrame, Pill, PlainSelect, Segmented, Slider, askText } from "../kit";
 
-type Status = "accepted" | "pending" | "rejected";
+type Status = "accepted" | "pending" | "rejected" | "disagree";
+
+const FIELD_LABEL: Record<string, string> = { record_label: "label", bpm: "BPM", key: "key" };
 const fmt = (n: number) => n.toLocaleString();
 
 export function ChangesScreen() {
@@ -23,16 +26,22 @@ export function ChangesScreen() {
   const [all, setAll] = useState<Suggestion[]>([]);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [by, setBy] = useState<Record<string, string>>({});
+  const [conflicts, setConflicts] = useState<FieldOutcome[]>([]);
 
   useEffect(() => {
     let live = true;
     (async () => {
-      const [list, c] = await Promise.all([api.suggestions(status), api.suggestionCounts()]);
+      const [list, c, d] = await Promise.all([
+        status === "disagree" ? Promise.resolve([] as Suggestion[]) : api.suggestions(status),
+        api.suggestionCounts(),
+        call<FieldOutcome[]>("outcome_conflicts").catch(() => [] as FieldOutcome[]),
+      ]);
       const lim = userLimit("suggestions_shown");
       const shown = lim == null ? list : list.slice(0, lim);
       if (!live) return;
       setAll(shown);
-      setCounts(c);
+      setCounts({ ...c, disagree: d.length });
+      setConflicts(d);
       if (status === "accepted" && shown.length) {
         const b = await call<Record<string, string>>("suggestions_decided_by", { ids: shown.map((x) => x.id) }).catch(() => ({}));
         if (live) setBy(b);
@@ -69,7 +78,7 @@ export function ChangesScreen() {
   };
 
   return (
-    <PageFrame title="Changes" subtitle="Every change the analysers made to your tracks, with the sources that agreed. Undo puts the old value back, in the files too.">
+    <PageFrame title="Changes" subtitle="Every result the analysers found, with how sure it is and the sources that agreed. Waiting results need your review; Disagree lists fields the sources couldn't agree on. Undo puts the old value back, in the files too.">
       <div className="wrap gap8">
         <Segmented<Status>
           value={status}
@@ -78,15 +87,21 @@ export function ChangesScreen() {
               ["accepted", "Applied"],
               ["pending", "Waiting"],
               ["rejected", "Not applied"],
+              ["disagree", "Disagree"],
             ] as [Status, string][]
           ).map(([k, label]) => ({ value: k, label: `${label} (${fmt(counts[k] ?? 0)})` }))}
           onChange={show}
         />
-        <Filter label="Field" value={field} options={fields} onChange={setField} />
-        <Filter label="Source" value={source} options={sources} onChange={setSource} />
+        {status === "disagree" ? null : (
+          <>
+            <Filter label="Field" value={field} options={fields} onChange={setField} />
+            <Filter label="Source" value={source} options={sources} onChange={setSource} />
+          </>
+        )}
       </div>
+      {status === "disagree" ? <Disagreements list={conflicts} /> : null}
       <div style={{ height: 10 }} />
-      {list.length ? (
+      {list.length && status !== "disagree" ? (
         <div className="wrap gap8">
           <Checkbox value={allSelected ? true : sel.size === 0 ? false : null} onChange={() => setSelected(allSelected ? new Set() : new Set(list.map((x) => x.id)))} label="Select all shown" />
           <span className="muted">{sel.size === 0 ? `Select all ${fmt(list.length)} shown` : `${fmt(sel.size)} of ${fmt(list.length)} selected`}</span>
@@ -103,7 +118,7 @@ export function ChangesScreen() {
         </div>
       ) : null}
       <div style={{ height: 6 }} />
-      {list.length === 0 ? (
+      {list.length === 0 && status !== "disagree" ? (
         <EmptyState icon={WandSparkles} title={status === "pending" ? "Nothing waiting" : "No changes yet"} message="Press Analyse to look your tracks up online. Every change it makes is listed here." />
       ) : null}
       {list.map((x) => {
@@ -158,6 +173,60 @@ export function ChangesScreen() {
         );
       })}
     </PageFrame>
+  );
+}
+
+/** Fields where the sources disagree: nothing was changed; the DJ picks. */
+function Disagreements(props: { list: FieldOutcome[] }) {
+  if (props.list.length === 0) {
+    return <EmptyState icon={Scale} title="No disagreements" message="When the online sources and this computer's analysis don't agree on a value, it is listed here for you to pick instead of being changed." />;
+  }
+  return (
+    <>
+      <div style={{ height: 8 }} />
+      <HintText>Nothing was changed for these. Pick the right value, type your own, or keep what the track has. Your pick can be undone under Applied.</HintText>
+      <div style={{ height: 6 }} />
+      {props.list.map((o) => {
+        const label = FIELD_LABEL[o.field] ?? o.field;
+        const pick = (value: string) => void guard(() => call("outcome_choose", { track_id: o.track_id, field: o.field, value }), { done: `Set ${label} to ${value}.`, bump: true });
+        return (
+          <div key={`${o.track_id}:${o.field}`} className="card" style={{ marginBottom: 6 }}>
+            <div className="tile">
+              <span className="lead">
+                <Scale size={20} color="var(--warn)" />
+              </span>
+              <div className="body">
+                <div className="ellipsis">{o.track}</div>
+                <div className="sub">
+                  <div className="ellipsis">
+                    <b>{`${label}: `}</b>
+                    <span className="faint">{`now ${o.current_value ?? "(empty)"}`}</span>
+                  </div>
+                  <div className="wrap gap4" style={{ marginTop: 4 }}>
+                    {o.candidates.map((c) => (
+                      <Btn key={c.value} kind="tonal" onClick={() => pick(c.value)}>
+                        {`${c.value} · ${sourceNames(c.sources)}`}
+                      </Btn>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <div className="trail row gap4">
+                <IconBtn
+                  icon={Pencil}
+                  tip="Type your own value"
+                  onClick={async () => {
+                    const val = await askText({ title: `Set ${label}`, label, initial: o.candidates[0]?.value ?? "", ok: "Set" });
+                    if (val != null && val.trim()) pick(val.trim());
+                  }}
+                />
+                <Btn kind="text" onClick={() => void guard(() => call("outcome_dismiss", { track_id: o.track_id, field: o.field }), { bump: true })}>Keep as is</Btn>
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </>
   );
 }
 
