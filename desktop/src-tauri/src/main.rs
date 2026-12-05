@@ -230,6 +230,20 @@ fn main() {
                 Ok(None) => {}
                 Err(e) => state.log(&format!("could not take over the 2.x library: {e}")),
             }
+            // Online checks that waited for a connection run once it is back:
+            // a quick check every two minutes while any are queued.
+            {
+                let session = state.session.clone();
+                std::thread::Builder::new()
+                    .name("dj-online-retry".into())
+                    .spawn(move || loop {
+                        std::thread::sleep(std::time::Duration::from_secs(120));
+                        if let Some(a) = session.app() {
+                            let _ = a.retry_online_queue();
+                        }
+                    })
+                    .ok();
+            }
             app.manage(state);
             // Taskbar: give the window the app icon explicitly (the frameless
             // window otherwise relies on the exe resource alone).

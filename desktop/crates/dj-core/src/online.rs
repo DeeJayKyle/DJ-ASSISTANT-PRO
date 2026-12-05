@@ -98,6 +98,11 @@ pub trait Online: Send + Sync {
     ) -> Result<(), String> {
         Err("downloads are not available in this build".into())
     }
+    /// Whether the internet can be reached right now (a quick check before
+    /// asking the online sources; offline runs queue their checks instead).
+    fn reachable(&self) -> bool {
+        true
+    }
     /// Search the free Deezer and Apple Music catalogues (no key) for a track.
     fn catalog_lookup(&self, _artist: &str, _title: &str) -> Result<Vec<CatalogMatch>, String> {
         Err("music catalogue lookups are not available in this build".into())

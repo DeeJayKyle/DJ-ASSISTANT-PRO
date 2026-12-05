@@ -628,3 +628,27 @@ export interface OrgHistory {
   error: string | null;
   at: number;
 }
+
+/** One field's combined result from this computer's analysis and the online sources. */
+export interface FieldOutcome {
+  track_id: number;
+  track: string;
+  field: string;
+  /** The suggested value; null when the sources disagree. */
+  value: string | null;
+  current_value: string | null;
+  confidence: number;
+  status: "agreed" | "single" | "conflict" | "local_only";
+  candidates: { value: string; sources: string[] }[];
+  agree: string[];
+  disputed: boolean;
+  online_checked: boolean;
+  suggestion_id: number | null;
+  updated_at: number;
+}
+
+export interface OnlineQueue {
+  queued: number;
+  oldest: number | null;
+  last_try: number | null;
+}

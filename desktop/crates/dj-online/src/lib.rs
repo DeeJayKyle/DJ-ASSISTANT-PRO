@@ -1123,6 +1123,21 @@ impl Online for Http {
         true
     }
 
+    fn reachable(&self) -> bool {
+        // Any answer at all (even an error page) means there is a connection.
+        // Two well-known hosts, so one being down doesn't look like "offline".
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(5)))
+            .user_agent(USER_AGENT)
+            .http_status_as_error(false)
+            .proxy(ureq::Proxy::try_from_env())
+            .build()
+            .into();
+        ["https://api.deezer.com/", "https://musicbrainz.org/"]
+            .iter()
+            .any(|u| agent.head(*u).call().is_ok())
+    }
+
     fn deezer_lookup(&self, artist: &str, title: &str) -> Result<Vec<CatalogMatch>, String> {
         self.deezer(artist, title)
     }
