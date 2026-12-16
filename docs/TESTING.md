@@ -1,6 +1,15 @@
 # Testing
 
-## DJ Assistant 2.x (Flutter, current release)
+## DJ Assistant 3.0 (Flutter, cloud architecture)
+
+- `test/cloud_test.dart`: audio hash ignores tags, scan hydration from `cloud_analysis_cache`, model JSON validation, vectors and duplicates, ffmpeg snippet arguments (and a real ffmpeg run when one is on PATH), Gemini requests/answers/retries with mocked HTTP, Assistant allow-list, Discovery parsing, the full 4-stage crew.
+- `test/network_audit_test.dart`: nothing leaves the PC until a service is switched on; Gemini needs both the switch and a key.
+- `test/online_test.dart`: MusicBrainz, Deezer, GetSongBPM and Last.fm parsers, throttling and the Librarian.
+- `.github/workflows/build-windows.yml`: format, `flutter analyze --fatal-infos`, tests and a release build with ffmpeg on Windows.
+
+Manual (not yet performed): run the crew with a real Gemini key on a small library on Windows, check the bundled ffmpeg, compare BPM/key against Serato, and try Discovery with a real Spotify CSV export.
+
+## DJ Assistant 2.x (Flutter)
 
 ### Automated (`.github/workflows/flutter.yml`, every push)
 

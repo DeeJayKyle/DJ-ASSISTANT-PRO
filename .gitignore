@@ -6,3 +6,8 @@ Thumbs.db
 .env.*
 *.pem
 *.pfx
+
+# ffmpeg is downloaded by scripts/fetch_ffmpeg.ps1 (never committed)
+dj_assistant_flutter/assets/bin/ffmpeg.exe
+dj_assistant_flutter/assets/bin/ffmpeg
+dj_assistant_flutter/assets/bin/FFMPEG-LICENSE.txt

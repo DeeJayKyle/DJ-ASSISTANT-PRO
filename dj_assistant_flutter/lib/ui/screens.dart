@@ -4,6 +4,8 @@ import 'analyse_screen.dart';
 import 'backups_screen.dart';
 import 'crate_templates_screen.dart';
 import 'crates_screen.dart';
+import 'discovery_screen.dart';
+import 'duplicates_screen.dart';
 import 'home_screen.dart';
 import 'library_screen.dart';
 import 'library_tools.dart';
@@ -26,6 +28,8 @@ Widget screenFor(AppView v) => switch (v.id) {
   'health' => HealthScreen(fix: v.params?['fix'] as String?),
   'analyse' => const AnalyseScreen(),
   'suggestions' => const SuggestionsScreen(),
+  'duplicates' => const DuplicatesScreen(),
+  'discovery' => const DiscoveryScreen(),
   'settings' => const SettingsScreen(),
   'backups' => const BackupsScreen(),
   'templates' => const CrateTemplatesScreen(),

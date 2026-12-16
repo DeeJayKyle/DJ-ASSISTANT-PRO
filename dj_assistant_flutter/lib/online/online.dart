@@ -1,4 +1,4 @@
-/// Optional online services (1.x `dj_core::online`).
+/// Optional online services.
 ///
 /// Nothing in DJ Assistant talks to the internet except an [Online]
 /// implementation, and the services only call it after the DJ switched the
@@ -33,8 +33,7 @@ class MbRecording {
   final int? lengthMs;
 }
 
-/// A track found in a public music catalogue (Deezer, Apple Music, Spotify,
-/// GetSongBPM, YouTube Music).
+/// A track found in a public music catalogue (Deezer, GetSongBPM, Last.fm).
 class CatalogMatch {
   CatalogMatch({
     required this.source,
@@ -59,8 +58,9 @@ class CatalogMatch {
   List<String> genres;
 }
 
-/// Everything DJ Assistant can ask the internet. Each method throws
-/// [OnlineException] with a plain-language message on failure.
+/// Everything DJ Assistant asks the metadata services. Each method throws
+/// [OnlineException] with a plain-language message on failure. Gemini has
+/// its own client (lib/services/cloud/gemini_cloud_service.dart).
 abstract class Online {
   Never _na(String what) =>
       throw OnlineException('$what are not available in this build');
@@ -70,41 +70,30 @@ abstract class Online {
     String title,
   ) async => _na('online services');
 
-  /// Free Deezer and Apple Music catalogues (no key).
-  Future<List<CatalogMatch>> catalogLookup(String artist, String title) async =>
-      _na('music catalogue lookups');
-
-  /// True when Deezer and Apple Music can be asked separately
-  /// ([deezerLookup], [appleLookup]), so Apple Music's slow speed limit is
-  /// only paid when its vote is needed.
-  bool get separateCatalogs => false;
-
-  /// Deezer alone (fast: about ten requests a second).
+  /// The free Deezer catalogue (no key).
   Future<List<CatalogMatch>> deezerLookup(String artist, String title) async =>
       _na('music catalogue lookups');
 
-  /// Apple Music alone (slow: about 20 requests a minute).
-  Future<List<CatalogMatch>> appleLookup(String artist, String title) async =>
-      _na('music catalogue lookups');
-
-  /// Spotify Web API; [creds] is "client_id:client_secret".
-  Future<List<CatalogMatch>> spotifyLookup(
-    String creds,
-    String artist,
-    String title,
-  ) async => _na('Spotify lookups');
-  Future<List<CatalogMatch>> youtubeLookup(
+  /// GetSongBPM (free key): tempo and key.
+  Future<List<CatalogMatch>> getSongBpmLookup(
     String apiKey,
     String artist,
     String title,
-  ) async => _na('YouTube lookups');
+  ) async => _na('GetSongBPM lookups');
 
-  /// Discogs database search; [token] is a personal access token.
-  Future<List<CatalogMatch>> discogsLookup(
-    String token,
+  /// Last.fm (free key): community genre and mood tags.
+  Future<CatalogMatch?> lastfmTrack(
+    String apiKey,
     String artist,
     String title,
-  ) async => _na('Discogs lookups');
+  ) async => _na('Last.fm lookups');
+
+  /// Last.fm similar tracks: (artist, title, match 0–1).
+  Future<List<(String, String, double)>> lastfmSimilar(
+    String apiKey,
+    String artist,
+    String title,
+  ) async => _na('Last.fm lookups');
 
   /// Downloads [url] into [dest], resuming what is there. [progress] gets the
   /// bytes in the file and returns false to stop.
@@ -142,8 +131,21 @@ class ServiceInfo {
 }
 
 /// Every online service, what it gives and exactly what it sends (shown in
-/// Settings next to its switch). All are off until the DJ turns them on.
+/// Settings and on the Analyse page next to its switch). All are off until
+/// the DJ turns them on; nothing is sent before that.
 const onlineServices = <ServiceInfo>[
+  ServiceInfo(
+    'gemini',
+    'Google Gemini',
+    'BPM, key, energy, genre, mood and cue points heard in a 25-second snippet '
+        '(gemini-3.8-flash); standardised title, artist, version, album, year and '
+        'label; sound-alike vectors for duplicates and crate suggestions '
+        '(gemini-embedding-2); and the Assistant.',
+    'A 25-second mono 64 kbps snippet of each track analysed, its file and '
+        'folder name, its current tags and what the other services found. Needs '
+        'your own Gemini API key (aistudio.google.com → Get API key), kept in '
+        'Windows Credential Manager.',
+  ),
   ServiceInfo(
     'musicbrainz',
     'MusicBrainz',
@@ -151,28 +153,22 @@ const onlineServices = <ServiceInfo>[
     'The artist and title text of tracks being looked up. Never audio, file paths or listening history.',
   ),
   ServiceInfo(
-    'catalogs',
-    'Deezer & Apple Music',
-    'Genre, release year, album and label from two free music catalogues (no key needed). Each counts as its own vote.',
+    'deezer',
+    'Deezer',
+    'Album, release date, label, genre and sometimes BPM from the free Deezer catalogue (no key needed).',
     'The artist and title text of tracks being looked up. Never audio, file paths or listening history.',
   ),
   ServiceInfo(
-    'spotify',
-    'Spotify',
-    'Release date, album and artist genres.',
-    'The artist and title text of tracks being looked up. Never audio, file paths or listening history. Needs a free Spotify developer app (developer.spotify.com/dashboard): its Client ID and Client secret.',
+    'getsongbpm',
+    'GetSongBPM',
+    'BPM and musical key (with Camelot) from GetSongBPM.com.',
+    'The artist and title text of tracks being looked up. Never audio, file paths or listening history. Needs a free GetSongBPM API key (getsongbpm.com/api).',
   ),
   ServiceInfo(
-    'youtube',
-    'YouTube Music',
-    'Release date, label and album from the official YouTube Music release of each track. The free quota covers about 100 tracks a day.',
-    'The artist and title text of tracks being looked up. Never audio, file paths or listening history. Needs a free YouTube Data API key (console.cloud.google.com → APIs → YouTube Data API v3 → Credentials).',
-  ),
-  ServiceInfo(
-    'discogs',
-    'Discogs',
-    'Style (Deep House, Afro House…), original release year, album and label from the Discogs database.',
-    'The artist and title text of tracks being looked up. Never audio, file paths or listening history. Needs a free Discogs personal access token (discogs.com → Settings → Developers).',
+    'lastfm',
+    'Last.fm',
+    'Community genre and mood tags, and similar tracks for Discovery.',
+    'The artist and title text of tracks being looked up. Never audio, file paths or listening history. Needs a free Last.fm API key (last.fm/api/account/create).',
   ),
   ServiceInfo(
     'updates',
@@ -181,3 +177,6 @@ const onlineServices = <ServiceInfo>[
     'Your app version and Windows platform, sent to GitHub when checking.',
   ),
 ];
+
+/// Services that need a key, and the credential each is saved under.
+const keyedServices = {'gemini', 'getsongbpm', 'lastfm'};

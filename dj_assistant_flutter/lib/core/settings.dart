@@ -1,10 +1,18 @@
 import 'dart:convert';
 
-import '../online/lookups.dart';
 import '../online/online.dart';
 import 'autoprep.dart';
 import 'catalogue.dart';
+import 'cloud_cache.dart';
 import 'library.dart';
+
+/// Is an online service switched on (Analysis → Analyse, or Settings)?
+/// Deezer was switched as part of "catalogs" before 3.0.
+bool serviceEnabled(Catalogue cat, String svc) =>
+    cat.getSetting('svc_$svc') == '1' ||
+    (svc == 'deezer' &&
+        cat.getSetting('svc_deezer') == null &&
+        cat.getSetting('svc_catalogs') == '1');
 
 class SettingsException implements Exception {
   SettingsException(this.message);
@@ -51,6 +59,8 @@ class SettingsService {
       'energy_analysis': _flag('energy_analysis', true),
       'energy_to_comment': _flag('energy_to_comment', false),
       'serato_dir': cat.getSetting('serato_dir') ?? '',
+      'cloud_apply_mode': ApplyMode.of(cat).id,
+      'cloud_embeddings': _flag('cloud_embeddings', true),
       'ui_prefs': prefs is Map ? prefs : <String, Object?>{},
     };
   }
@@ -68,6 +78,7 @@ class SettingsService {
     'energy_analysis',
     'energy_to_comment',
     'watch_enabled',
+    'cloud_embeddings',
   };
 
   void set(String key, Object? value) {
@@ -95,6 +106,8 @@ class SettingsService {
         choice(['glass', 'solid'], 'unknown surface style');
       case 'motion':
         choice(['full', 'reduced'], 'unknown motion setting');
+      case 'cloud_apply_mode':
+        choice([for (final m in ApplyMode.values) m.id], 'unknown apply mode');
       case 'serato_dir':
         cat.setSetting(key, s().trim());
       case 'accent':
@@ -122,8 +135,6 @@ class SettingsService {
     }
   }
 
-  static const _keyed = {'spotify', 'youtube', 'discogs'};
-
   /// Every online service with its switch and whether a key is saved (the
   /// key itself never leaves the credential store).
   List<Map<String, Object?>> services() {
@@ -138,8 +149,8 @@ class SettingsService {
             'updates' => _flag('auto_update', true),
             _ => serviceEnabled(cat, s.id),
           },
-          'needs_key': _keyed.contains(s.id),
-          'has_key': _keyed.contains(s.id) && secrets.get(s.id) != null,
+          'needs_key': keyedServices.contains(s.id),
+          'has_key': keyedServices.contains(s.id) && secrets.get(s.id) != null,
         },
     ];
   }
@@ -153,10 +164,7 @@ class SettingsService {
   }
 
   void setSecret(String svc, String value) {
-    if (!_keyed.contains(svc)) _bad('unknown service');
-    if (svc == 'spotify' && !value.trim().contains(':')) {
-      _bad('enter the Spotify Client ID and Client secret');
-    }
+    if (!keyedServices.contains(svc)) _bad('unknown service');
     final v = value.trim();
     if (v.isEmpty ||
         v.length > 200 ||
@@ -175,7 +183,7 @@ class SettingsService {
   /// Every setting back to its default, and every saved API key removed.
   /// The library, crates and music files are not touched.
   void resetAll() {
-    for (final k in _keyed) {
+    for (final k in keyedServices) {
       try {
         secrets.delete(k);
       } on Object {

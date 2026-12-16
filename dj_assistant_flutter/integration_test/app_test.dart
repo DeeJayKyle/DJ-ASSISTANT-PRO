@@ -27,6 +27,8 @@ const pages = [
   'library',
   'analyse',
   'suggestions',
+  'duplicates',
+  'discovery',
   'health',
   'activity',
   'settings',

@@ -1,0 +1,95 @@
+name: Build Windows (3.x cloud)
+
+# Checks, tests and builds the Flutter app for Windows with a verified
+# ffmpeg.exe bundled (scripts/fetch_ffmpeg.ps1). Every run uploads the zipped
+# release build and SHA256SUMS.txt as an artifact; a version tag (v*) also
+# publishes them as a GitHub Release.
+on:
+  push:
+    branches: [main, claude/intelligent-ritchie-u2yu95]
+    tags: ["v*"]
+  pull_request:
+    branches: [main, claude/intelligent-ritchie-u2yu95]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: dj_assistant_flutter
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: "3.47.9", channel: stable, cache: true }
+      - run: flutter config --no-analytics
+
+      - name: Fetch a verified ffmpeg.exe
+        working-directory: .
+        run: ./scripts/fetch_ffmpeg.ps1
+
+      - run: flutter pub get
+      - run: dart format --output=none --set-exit-if-changed lib test
+      - run: flutter analyze --fatal-infos
+      - run: flutter test
+      - run: flutter build windows --release
+
+      - name: Package the build
+        id: pkg
+        run: |
+          $v = ((Select-String -Path pubspec.yaml -Pattern '^version:\s*([0-9A-Za-z.\-]+)').Matches[0].Groups[1].Value)
+          $rel = 'build/windows/x64/runner/Release'
+          $ff = Join-Path $rel 'data/flutter_assets/assets/bin/ffmpeg.exe'
+          if (-not (Test-Path $ff)) { throw "ffmpeg.exe is missing from the build ($ff)" }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $zip = "dist/DJ-Assistant-$v-windows-x64.zip"
+          Compress-Archive -Path "$rel/*" -DestinationPath $zip -Force
+          Push-Location dist
+          Get-ChildItem -File -Filter *.zip | ForEach-Object {
+            "$((Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower())  $($_.Name)"
+          } | Set-Content -Encoding ascii SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+          Pop-Location
+          "version=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dj-assistant-${{ steps.pkg.outputs.version }}-windows-x64
+          path: |
+            dj_assistant_flutter/dist/*.zip
+            dj_assistant_flutter/dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS.txt
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" *.zip SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" *.zip SHA256SUMS.txt --title "DJ Assistant ${TAG#v}" \
+              --generate-notes --repo "$GITHUB_REPOSITORY"
+          fi

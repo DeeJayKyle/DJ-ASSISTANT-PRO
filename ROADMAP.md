@@ -1,10 +1,24 @@
 # Roadmap
 
-The current release is **2.x (Flutter)**. Sections for 1.x (v1.0–v1.5) describe the legacy Tauri app; their features carried over to 2.0 (see `dj_assistant_flutter/MIGRATION.md`).
+The current release is **3.0 (Flutter, all-online cloud analysis)**. 2.x sections describe the release before local DSP was removed. Sections for 1.x (v1.0–v1.5) describe the legacy Tauri app; their features carried over to 2.0 (see `dj_assistant_flutter/MIGRATION.md`).
 
 **Tested** = implemented with automated tests (Flutter tests on Linux and Windows CI for 2.x; Rust integration tests and the browser e2e test for 1.x). **Implemented** = built and exercised, limited automated coverage. **Planned** = not built.
 Every item still needs **manual testing on a real Windows PC with a real library** (see docs/TESTING.md).
 
+
+## v3.0 (Flutter, cloud architecture)
+
+| Area | Feature | Status |
+|---|---|---|
+| Cleanup | Legacy 1.x/3.0-alpha Tauri app (`desktop/`), local DSP (BPM, beatgrid, key, loudness, waveform, fingerprint), desktop tagger wrappers and local-LLM clients removed | Done |
+| Catalogue | `tracks.audio_sha256` (tag-independent SHA-256), `cloud_analysis_cache`, `track_embeddings`; duplicates hydrated from cache with no API call | Tested |
+| Cloud | AudioSnippetService: 25 s mono 64 kbps Opus from 0:30 (0:05 under 45 s), plus MP3 for embeddings; bundled LGPL ffmpeg | Tested (real ffmpeg on Linux); Windows bundle needs a hand test |
+| Cloud | OnlineMetadataService: MusicBrainz, Deezer, GetSongBPM, Last.fm with throttling and backoff; every service off until switched on | Tested (fakes, parsers, network audit) |
+| Cloud | Gemini (`gemini-3.8-flash`): audio analysis, metadata Judge, `gemini-embedding-2` vectors, read-only Assistant Action Cards | Tested (mocked HTTP); not yet run against the live API |
+| Crew | Scout → Librarian → Gemini Brain → Clerk, pausable, Review first / Fill empty / Apply confident | Tested |
+| Discovery | Tracklist import (CSV, Spotify export, "Artist - Title"), local matching with Gemini verification; tracks that fit a crate | Tested (parser, matcher) |
+| Duplicates | Vector duplicates at cosine ≥ 0.96 | Tested |
+| Build | `build-windows.yml`: Flutter 3.47.9, format/analyze/test, release build with ffmpeg, zip + SHA256SUMS, release on `v*` tags | Written; first CI run pending |
 
 ## v2.4 (Flutter, prepared)
 

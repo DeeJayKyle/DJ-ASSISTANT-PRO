@@ -1,17 +1,15 @@
 import 'dart:io';
 
 import 'package:dj_assistant/core/catalogue.dart';
-import 'package:dj_assistant/core/jobs.dart';
 import 'package:dj_assistant/core/library.dart';
 import 'package:dj_assistant/core/library_edit.dart';
 import 'package:dj_assistant/core/roots.dart';
 import 'package:dj_assistant/core/scanner.dart';
-import 'package:dj_assistant/core/suggestions.dart';
 import 'package:dj_assistant/core/settings.dart';
-import 'package:dj_assistant/online/consensus.dart';
 import 'package:dj_assistant/online/http_online.dart';
 import 'package:dj_assistant/online/online.dart';
 import 'package:dj_assistant/online/parsers.dart';
+import 'package:dj_assistant/services/cloud/online_metadata_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -42,77 +40,57 @@ class FakeOnline extends Online {
   ];
 
   @override
-  Future<List<CatalogMatch>> youtubeLookup(
+  Future<List<CatalogMatch>> deezerLookup(String artist, String title) async =>
+      [
+        CatalogMatch(
+          source: 'Deezer',
+          title: _t(title),
+          artist: artist,
+          album: 'Coastline',
+          durationMs: 2000,
+          bpm: 122,
+          releaseDate: '2014-03-04',
+          genres: ['Amapiano'],
+          label: 'Harbour Records',
+        ),
+      ];
+
+  @override
+  Future<List<CatalogMatch>> getSongBpmLookup(
     String key,
     String artist,
     String title,
   ) async {
-    expect(key, 'yt-key');
+    expect(key, 'gsb-key');
     return [
       CatalogMatch(
-        source: 'YouTube Music',
+        source: 'GetSongBPM',
         title: _t(title),
         artist: artist,
-        album: 'Coastline',
-        durationMs: 2000,
-        releaseDate: '2014-02-01',
-        label: 'Harbour Records',
+        bpm: 122,
+        key: '8A',
       ),
     ];
   }
 
   @override
-  Future<List<CatalogMatch>> spotifyLookup(
-    String creds,
+  Future<CatalogMatch?> lastfmTrack(
+    String key,
     String artist,
     String title,
-  ) async {
-    expect(creds, 'id123:secret456');
-    return [
-      CatalogMatch(
-        source: 'Spotify',
-        title: _t(title),
-        artist: artist,
-        album: 'Coastline',
-        durationMs: 2500,
-        releaseDate: '2014-02-01',
-        genres: ['Amapiano'],
-      ),
-    ];
-  }
-
-  @override
-  Future<List<CatalogMatch>> catalogLookup(String artist, String title) async {
-    CatalogMatch m(String source, String genre, {String? t}) => CatalogMatch(
-      source: source,
-      title: t ?? _t(title),
-      artist: artist,
-      album: 'Coastline',
-      durationMs: 2000,
-      bpm: source == 'Deezer' ? 122 : null,
-      releaseDate: '2014-03-04',
-      genres: [genre],
-      label: source == 'Deezer' ? 'Harbour Records' : null,
-    );
-    return [
-      m('Deezer', 'Amapiano'),
-      m('Apple Music', 'Amapiano'),
-      m('Deezer', 'Rock', t: 'Something Else'),
-    ];
-  }
+  ) async =>
+      throw OnlineException('Last.fm: too many requests, try again later');
 }
 
 void main() {
   late Directory music;
   late Catalogue cat;
   late String dbPath;
-  late SuggestionsService sugg;
   setUp(() async {
     music = copyLibrary();
     dbPath = p.join(music.parent.path, 'catalogue.sqlite3');
     cat = Catalogue.open(dbPath);
     RootsService(cat).add(music.path);
-    sugg = SuggestionsService(cat);
   });
   tearDown(() {
     cat.close();
@@ -123,124 +101,51 @@ void main() {
       cat.db.select('SELECT id FROM tracks WHERE file_name=?', [f]).first['id']
           as int;
 
-  group('majority vote', () {
-    Vote v(String s, String val) => Vote(s, 'genre', val);
-    test('the answer most analysers agree on wins', () {
-      final d = decide('genre', [
-        v('A', 'House'),
-        v('B', 'house'),
-        v('C', 'Techno'),
-      ], hasValue: true)!;
-      expect(d.value, 'House');
-      expect(d.agree, ['A', 'B']);
-      expect(d.total, 3);
-    });
-    test('a tie changes nothing', () {
-      expect(
-        decide('genre', [v('A', 'House'), v('B', 'Techno')], hasValue: false),
-        isNull,
-      );
-    });
-    test('one analyser only fills an empty field', () {
-      expect(decide('genre', [v('A', 'House')], hasValue: true), isNull);
-      expect(
-        decide('genre', [v('A', 'House')], hasValue: false)!.value,
-        'House',
-      );
-    });
+  test('the Librarian asks every enabled service at once', () async {
+    await runScan(cat);
+    final secrets = MemorySecrets();
+    final settings = SettingsService(cat, secrets);
+    for (final s in ['musicbrainz', 'deezer', 'getsongbpm', 'lastfm']) {
+      if (s == 'getsongbpm') settings.setSecret(s, 'gsb-key');
+      if (s == 'lastfm') settings.setSecret(s, 'lfm-key');
+      settings.setService(s, true);
+    }
+    final lib = OnlineMetadataService.forCatalogue(cat, FakeOnline(), secrets);
+    final lookups = OnlineMetadataService(
+      lib.online,
+      secrets,
+      enabled: lib.enabled,
+      retries: 1,
+      baseDelay: const Duration(milliseconds: 1),
+    );
+    expect(lookups.enabled, {'musicbrainz', 'deezer', 'getsongbpm', 'lastfm'});
+    final r = await lookups.lookup('Lagos Lights', 'Sunrise Groove');
+    expect(
+      [for (final c in r.candidates) c.provider],
+      ['MusicBrainz', 'Deezer', 'GetSongBPM'],
+    );
+    expect(r.candidates.first.year, 2015);
+    expect(r.candidates[2].camelotKey, '8A');
+    // Last.fm was rate limited on every try: reported, others kept
+    expect(r.errors['lastfm'], contains('too many requests'));
   });
 
-  test(
-    'Analyse asks every analyser at once and applies the majority',
-    () async {
-      await runScan(cat);
-      final secrets = MemorySecrets();
-      final settings = SettingsService(cat, secrets);
-      for (final s in ['musicbrainz', 'catalogs', 'spotify', 'youtube']) {
-        settings.setService(s, true);
-      }
-      settings.setSecret('spotify', 'id123:secret456');
-      settings.setSecret('youtube', 'yt-key');
-      expect(activeAnalysers(cat, secrets), hasLength(5));
-      final id = idOf('Lagos Lights - Sunrise Groove.mp3');
-      final res = await analyseOnline(cat, FakeOnline(), secrets, [
-        id,
-      ], LocalProgress());
-      expect(res.tracks, 1);
-      final row = LibraryService(cat).row(id)!;
-      // Deezer, Apple Music, Spotify and YouTube say 2014; MusicBrainz 2015
-      expect(row.year, 2014);
-      // Deezer, Apple Music and Spotify say Amapiano; MusicBrainz afrobeats
-      expect(row.genre, 'Amapiano');
-      final applied = sugg
-          .list(trackId: id)
-          .where((s) => s.field == 'year' && s.status == 'accepted')
-          .single;
-      expect(applied.suggestedValue, '2014');
-      expect(applied.source, contains('Spotify'));
-      expect(
-        cat.db.select("SELECT 1 FROM catalog_checked WHERE track_id=?", [id]),
-        isNotEmpty,
-      );
-    },
-  );
+  test('a keyed service without its key is not asked', () {
+    final secrets = MemorySecrets();
+    SettingsService(cat, secrets).setService('lastfm', true);
+    final lib = OnlineMetadataService.forCatalogue(cat, FakeOnline(), secrets);
+    expect(lib.enabled, isEmpty);
+  });
+
+  test('Deezer stays on for catalogues that had "catalogs" on', () {
+    cat.setSetting('svc_catalogs', '1');
+    expect(serviceEnabled(cat, 'deezer'), isTrue);
+    cat.setSetting('svc_deezer', '0');
+    expect(serviceEnabled(cat, 'deezer'), isFalse);
+  });
 
   group('parsers (1.x dj-online tests)', () {
-    test('YouTube Music releases', () {
-      expect(isoDurationMs('PT4M8S'), 248000);
-      expect(isoDurationMs('PT1H2M'), 3720000);
-      final m = parseYoutubeRelease({
-        'snippet': {
-          'title': 'Get Lucky',
-          'channelTitle': 'Daft Punk - Topic',
-          'description': 'Provided to YouTube by Columbia\n\nGet Lucky · Daft Punk · Pharrell Williams · Nile Rodgers\n\nRandom Access Memories\n\n℗ 2013 Daft Life Limited\n\nReleased on: 2013-05-17\n\nAuto-generated by YouTube.',
-        },
-        'contentDetails': {'duration': 'PT6M9S'},
-      })!;
-      expect(m.source, 'YouTube Music');
-      expect(m.artist, 'Daft Punk');
-      expect(m.album, 'Random Access Memories');
-      expect(m.label, 'Columbia');
-      expect(m.releaseDate, '2013-05-17');
-      expect(m.durationMs, 369000);
-      expect(
-        parseYoutubeRelease({
-          'snippet': {'title': 'x', 'channelTitle': 'Some Uploader'},
-        }),
-        isNull,
-      );
-    });
-
-    test('Discogs search', () {
-      final m = parseDiscogsSearch(
-        {
-          'results': [
-            {
-              'title': 'Daft Punk - Discovery',
-              'year': '2001',
-              'style': ['French House'],
-              'genre': ['Electronic'],
-              'label': ['Virgin', 'Labels'],
-            },
-            {
-              'title': 'Daft Punk (2) - Homework',
-              'year': '1997',
-              'genre': ['Electronic'],
-            },
-          ],
-        },
-        'Daft Punk',
-        'Da Funk',
-      );
-      expect(m.map((x) => x.album), ['Homework', 'Discovery']);
-      expect(m.first.artist, 'Daft Punk');
-      expect(m.first.title, 'Da Funk');
-      expect(m[1].genres.first, 'French House');
-      expect(m[1].label, 'Virgin');
-      expect(m[1].releaseDate, '2001');
-    });
-
-    test('Deezer and Apple Music', () {
+    test('Deezer', () {
       final d = parseDeezer(
         {
           'id': 3135556,
@@ -274,29 +179,56 @@ void main() {
         'release_date': '0000-00-00',
       }, null)!;
       expect((none.bpm, none.releaseDate), (null, null));
-      final a = parseItunes({
-        'resultCount': 2,
-        'results': [
+    });
+
+    test('GetSongBPM and Last.fm', () {
+      final g = parseGetSongBpm({
+        'search': [
           {
-            'kind': 'song',
-            'trackName': 'Harder, Better, Faster, Stronger',
-            'artistName': 'Daft Punk',
-            'collectionName': 'Discovery',
-            'trackTimeMillis': 224693,
-            'releaseDate': '2001-03-07T08:00:00Z',
-            'primaryGenreName': 'Electronic',
-          },
-          {
-            'kind': 'music-video',
-            'trackName': 'video',
-            'artistName': 'Daft Punk',
+            'id': 'x',
+            'title': 'Sunrise Groove',
+            'artist': {'name': 'Lagos Lights'},
+            'tempo': '122',
+            'key_of': 'Am',
+            'camelot': '8A',
+            'album': {'title': 'Coastline', 'year': 2014},
           },
         ],
       });
-      expect(a, hasLength(1));
-      expect(a[0].genres, ['Electronic']);
-      expect(a[0].releaseDate, '2001-03-07');
-      expect(a[0].source, 'Apple Music');
+      expect(
+        (g.single.bpm, g.single.key, g.single.releaseDate),
+        (122.0, '8A', '2014'),
+      );
+      final l = parseLastFmTrack({
+        'track': {
+          'name': 'Sunrise Groove',
+          'duration': '200000',
+          'artist': {'name': 'Lagos Lights'},
+          'album': {'title': 'Coastline'},
+          'toptags': {
+            'tag': [
+              {'name': 'amapiano'},
+              {'name': 'chill'},
+            ],
+          },
+        },
+      })!;
+      expect(l.genres, ['Amapiano', 'Chill']);
+      expect(l.durationMs, 200000);
+      expect(
+        parseLastFmSimilar({
+          'similartracks': {
+            'track': [
+              {
+                'name': 'Other',
+                'match': 0.8,
+                'artist': {'name': 'Someone'},
+              },
+            ],
+          },
+        }),
+        [('Someone', 'Other', 0.8)],
+      );
     });
   });
 
@@ -314,6 +246,24 @@ void main() {
       expect(
         at[1].difference(at[0]).inMilliseconds,
         greaterThanOrEqualTo(1000),
+      );
+    });
+
+    test('GetSongBPM gets its key in a header, never in the URL', () async {
+      late http.BaseRequest seen;
+      final o = HttpOnline(
+        client: MockClient((req) async {
+          seen = req;
+          return http.Response('{"search":[]}', 200);
+        }),
+      );
+      await o.getSongBpmLookup('secret-key', 'Daft Punk', 'Aerodynamic');
+      expect(seen.url.host, 'api.getsongbpm.com');
+      expect(seen.url.toString(), isNot(contains('secret-key')));
+      expect(seen.headers['X-API-KEY'], 'secret-key');
+      expect(
+        seen.url.queryParameters['lookup'],
+        'song:Aerodynamic artist:Daft Punk',
       );
     });
   });

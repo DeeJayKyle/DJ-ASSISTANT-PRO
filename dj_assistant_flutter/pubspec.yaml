@@ -1,5 +1,5 @@
 name: dj_assistant
-description: "DJ Assistant: local-first library prep for DJs"
+description: "DJ Assistant: cloud-powered (Gemini) library prep for DJs"
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 2.7.0+15
+version: 3.0.0+16
 
 environment:
   sdk: ^3.13.7
@@ -39,7 +39,6 @@ dependencies:
   path: ^1.9.1
   path_provider: ^2.1.6
   file_selector: ^1.1.0
-  win32: ^6.4.0
   ffi: ^2.2.0
   crypto: ^3.0.8
   http: ^1.6.0
@@ -94,6 +93,8 @@ flutter:
   # The app icon (tool/make_icon.py draws it and the Windows .ico).
   assets:
     - assets/icon/app_icon_256.png
+    # ffmpeg.exe (scripts/fetch_ffmpeg.ps1), for 25-second snippets
+    - assets/bin/
 
   # To add assets to your application, add an assets section, like this:
   # assets:

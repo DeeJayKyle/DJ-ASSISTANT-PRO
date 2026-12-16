@@ -387,4 +387,35 @@ CREATE TABLE inbox_imports (
   r'''
 ALTER TABLE track_user ADD COLUMN event TEXT;
 ''',
+  // 3.0: the cloud analysis cache (keyed by the audio's SHA-256, so a
+  // file seen again, renamed or re-tagged costs no API call) and the Gemini
+  // Embedding vectors used for duplicates and "fits this crate".
+  r'''
+ALTER TABLE tracks ADD COLUMN audio_sha256 TEXT;
+CREATE INDEX idx_tracks_audio_sha256 ON tracks(audio_sha256);
+CREATE TABLE cloud_analysis_cache (
+    audio_sha256 TEXT PRIMARY KEY,
+    gemini_model TEXT NOT NULL,
+    bpm REAL,
+    half_or_double_bpm REAL,
+    camelot_key TEXT,
+    musical_key TEXT,
+    energy INTEGER CHECK (energy IS NULL OR (energy BETWEEN 1 AND 10)),
+    primary_genre TEXT,
+    subgenre TEXT,
+    mood_tags_json TEXT,
+    intro_end_sec REAL,
+    outro_start_sec REAL,
+    cue_points_json TEXT,
+    analyzed_at INTEGER NOT NULL
+);
+CREATE TABLE track_embeddings (
+    track_id TEXT PRIMARY KEY,
+    audio_sha256 TEXT NOT NULL,
+    embedding_model TEXT NOT NULL,
+    vector_blob BLOB NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX idx_track_embeddings_sha ON track_embeddings(audio_sha256);
+''',
 ];

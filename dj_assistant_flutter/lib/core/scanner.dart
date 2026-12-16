@@ -7,7 +7,9 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 
+import 'audio_sha.dart';
 import 'catalogue.dart';
+import 'cloud_cache.dart';
 import 'paths.dart';
 import 'tags.dart';
 import 'text.dart';
@@ -114,8 +116,11 @@ class _Candidate {
 sealed class _Outcome {}
 
 class _Read extends _Outcome {
-  _Read(this.meta);
+  _Read(this.meta, this.sha);
   final AudioMeta meta;
+
+  /// SHA-256 of the audio data (see audio_sha.dart), the cloud cache key.
+  final String? sha;
 }
 
 class _Failed extends _Outcome {
@@ -227,6 +232,17 @@ Future<ScanProgress> runScan(
       scan.error(id, path, 'scan', '$e');
       failure = e;
       break;
+    }
+  }
+
+  // Hash-first: tracks whose audio was analysed before (on any computer
+  // sharing this catalogue, or under another name) get BPM, key, energy,
+  // genre and cues from the cache with no API call.
+  if (failure == null && !ctl.cancelled) {
+    try {
+      CloudCache(cat).hydrateAll();
+    } on Object {
+      // the cache is an optimisation; never fail a scan over it
     }
   }
 
@@ -423,7 +439,8 @@ Future<void> _scanRoot(_Scan s, int rootId, String rootPath) async {
       out = _Unsupported();
     } else {
       try {
-        out = _Read(readMediaMeta(c.path));
+        final meta = readMediaMeta(c.path);
+        out = _Read(meta, audioSha256(c.path));
       } on TagReadException catch (e) {
         out = _Failed(e.message);
       } catch (_) {
@@ -495,6 +512,8 @@ const _updateSql =
     'content_hash=CASE WHEN file_size=?8 AND file_mtime IS ?9 THEN content_hash ELSE NULL END '
     'WHERE id=?1 AND path_key=?4';
 
+const _shaSql = 'UPDATE tracks SET audio_sha256=? WHERE path_key=?';
+
 const _mediaSql =
     'UPDATE tracks SET media_kind=?, video_codec=?, width=?, height=?, frame_rate=? WHERE path_key=?';
 
@@ -507,6 +526,7 @@ void _writeBatch(_Scan s, int rootId, List<(_Candidate, _Outcome)> batch) {
     final ins = s.db.prepare(_insertSql);
     final upd = s.db.prepare(_updateSql);
     final media = s.db.prepare(_mediaSql);
+    final sha = s.db.prepare(_shaSql);
     try {
       for (final (c, out) in batch) {
         final String status;
@@ -609,11 +629,13 @@ void _writeBatch(_Scan s, int rootId, List<(_Candidate, _Outcome)> batch) {
           m.frameRate,
           c.key,
         ]);
+        sha.execute([out is _Read ? out.sha : null, c.key]);
       }
     } finally {
       ins.close();
       upd.close();
       media.close();
+      sha.close();
     }
   });
   for (final (path, e) in errs) {

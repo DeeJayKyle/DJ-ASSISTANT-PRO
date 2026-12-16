@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import '../analysis/beatgrid.dart';
+import 'beatgrid.dart';
 
 /// Read-only import of the analysis Serato DJ stores in a file's own tags:
 /// its beatgrid ("Serato BeatGrid") and BPM ("Serato Autotags"). When a DJ
