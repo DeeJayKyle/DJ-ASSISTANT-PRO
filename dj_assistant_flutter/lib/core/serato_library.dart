@@ -438,6 +438,12 @@ class SeratoLibrary {
       _change('Merge crates into “$into”', () {
         final all = {for (final c in crates()) c.name: c};
         final target = _cleanName(into);
+        if (removeSources && names.any((n) => target.startsWith('$n%%'))) {
+          _no(
+            "A crate can't be merged into its own sub-crate and then deleted: "
+            'that would delete the merged crate too.',
+          );
+        }
         final paths = <String>[...?all[target]?.paths];
         for (final n in names) {
           for (final x in all[n]?.paths ?? const <String>[]) {

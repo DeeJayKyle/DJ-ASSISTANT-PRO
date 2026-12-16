@@ -20,7 +20,7 @@ Future<bool> showRemoveDialog(
     title: 'Remove ${plural(ids.length, 'song')} from the library?',
     message:
         'Crates, ratings and analysis for these songs are removed. The files '
-        'stay on disk and scans skip them. Bring them back from Settings → Library.',
+        'stay on disk and scans skip them. Bring them back from Settings → Removed songs.',
     ok: 'Remove',
     danger: true,
   );

@@ -22,7 +22,23 @@ class _CratesScreenState extends ConsumerState<CratesScreen> {
     final t = DjTokens.of(context);
     final crates = ref.watch(cratesProvider);
     final labels = s.templates.labels();
-    final top = crates.where((c) => c.parentId == null).toList();
+    // Crates in tree order, each with its depth (sub-crates under their
+    // parent). A crate whose parent is missing shows at the top level.
+    final ids = {for (final c in crates) c.id};
+    final tree = <(Crate, int)>[];
+    void add(int? parent, int depth) {
+      for (final c in crates) {
+        final p = c.parentId != null && ids.contains(c.parentId)
+            ? c.parentId
+            : null;
+        if (p == parent && !tree.any((x) => x.$1.id == c.id)) {
+          tree.add((c, depth));
+          add(c.id, depth + 1);
+        }
+      }
+    }
+
+    add(null, 0);
     return PageFrame(
       title: 'Virtual Crates',
       subtitle: 'Crates built by hand or by rules, then saved into Serato. Files are never copied or moved.',
@@ -50,13 +66,17 @@ class _CratesScreenState extends ConsumerState<CratesScreen> {
                 width: 520,
                 child: Panel(
                   title: 'Your crates',
-                  child: top.isEmpty
+                  child: tree.isEmpty
                       ? Text('No crates yet.', style: TextStyle(color: t.faint))
                       : Column(
                           children: [
-                            for (final c in top)
+                            for (final (c, depth) in tree)
                               ListTile(
                                 dense: true,
+                                contentPadding: EdgeInsets.only(
+                                  left: 16.0 + 18 * depth,
+                                  right: 16,
+                                ),
                                 leading: ColorDot(c.color),
                                 title: Text(
                                   c.name,
@@ -69,9 +89,10 @@ class _CratesScreenState extends ConsumerState<CratesScreen> {
                                   final kids = crates
                                       .where((k) => k.parentId == c.id)
                                       .length;
-                                  return kids > 0
-                                      ? plural(kids, 'sub-crate')
-                                      : plural(c.trackCount, 'track');
+                                  return [
+                                    plural(c.trackCount, 'track'),
+                                    if (kids > 0) plural(kids, 'sub-crate'),
+                                  ].join(' · ');
                                 }()),
                                 onTap: () => ref
                                     .read(viewProvider.notifier)
@@ -90,7 +111,6 @@ class _CratesScreenState extends ConsumerState<CratesScreen> {
   }
 
   Widget _labels(BuildContext context, Map<String, Object?> labels) {
-    final t = DjTokens.of(context);
     final energy = (labels['energy'] as List?)?.cast<Map>() ?? const [];
     final rating = (labels['rating'] as Map?) ?? const {};
     final hint = (labels['rating_hint'] as Map?) ?? const {};
@@ -124,11 +144,6 @@ class _CratesScreenState extends ConsumerState<CratesScreen> {
                     ],
                   ),
             ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Rename these in Settings → Labels.',
-            style: TextStyle(color: t.faint, fontSize: DjType.small),
           ),
         ],
       ),
@@ -166,7 +181,7 @@ class _CrateDialogState extends State<_CrateDialog> {
   late String? color = widget.crate?.color;
   late int? parent = widget.crate?.parentId;
   late Node rules = widget.crate?.rules ?? widget.rules ?? emptyRuleSet();
-  String? error;
+  String? error, previewError;
   bool confirmDelete = false;
 
   CratesService get svc => widget.ref.read(sessionProvider).crates;
@@ -177,15 +192,20 @@ class _CrateDialogState extends State<_CrateDialog> {
     final crates = widget.ref.read(cratesProvider);
     final clean = cleanRuleSet(rules);
     int? total;
+    previewError = null;
     if (kind == 'smart' &&
         clean != null &&
         (clean['rules'] as List).isNotEmpty) {
       try {
         total = svc.previewRules(clean, limit: 1).total;
       } on Object catch (e) {
-        error = '$e';
+        previewError = '$e';
       }
     }
+    // A crate can't go inside itself or one of its own sub-crates.
+    final own = widget.crate == null
+        ? const <int>{}
+        : {widget.crate!.id, ...svc.descendants(widget.crate!.id)};
     final canSave =
         name.text.trim().isNotEmpty &&
         (kind != 'smart' ||
@@ -221,7 +241,7 @@ class _CrateDialogState extends State<_CrateDialog> {
                       style: Theme.of(context).textTheme.bodyMedium,
                       initialValue: parent,
                       decoration: const InputDecoration(
-                        labelText: 'Inside folder (optional)',
+                        labelText: 'Inside crate (optional)',
                       ),
                       items: [
                         const DropdownMenuItem(
@@ -229,7 +249,7 @@ class _CrateDialogState extends State<_CrateDialog> {
                           child: Text('Top level'),
                         ),
                         for (final c in crates.where(
-                          (c) => c.id != widget.crate?.id,
+                          (c) => !own.contains(c.id),
                         ))
                           DropdownMenuItem(value: c.id, child: Text(c.name)),
                       ],
@@ -259,7 +279,6 @@ class _CrateDialogState extends State<_CrateDialog> {
                       value: 'smart',
                       label: Text('Smart — rules pick tracks'),
                     ),
-                    ButtonSegment(value: 'folder', label: Text('Folder')),
                   ],
                   selected: {kind},
                   onSelectionChanged: (v) => setState(() => kind = v.first),
@@ -299,8 +318,8 @@ class _CrateDialogState extends State<_CrateDialog> {
                     style: TextStyle(color: t.accent),
                   ),
               ],
-              if (error != null)
-                Text(error!, style: TextStyle(color: t.danger)),
+              if ((error ?? previewError) != null)
+                Text(error ?? previewError!, style: TextStyle(color: t.danger)),
             ],
           ),
         ),
@@ -310,16 +329,21 @@ class _CrateDialogState extends State<_CrateDialog> {
           confirmDelete
               ? FilledButton(
                   style: FilledButton.styleFrom(backgroundColor: t.danger),
-                  onPressed: () {
-                    final ok = guard(
-                      () => svc.delete(widget.crate!.id),
-                      done: 'Crate deleted. Tracks and files stay.',
+                  onPressed: () async {
+                    final subs = svc.descendants(widget.crate!.id).length;
+                    final ok = await guard(
+                      () {
+                        svc.delete(widget.crate!.id);
+                        return true;
+                      },
+                      done: subs > 0
+                          ? 'Crate deleted; its ${plural(subs, 'sub-crate')} moved to the top level. Tracks and files stay.'
+                          : 'Crate deleted. Tracks and files stay.',
                       bump: widget.ref,
                     );
+                    if (ok != true) return;
                     widget.ref.read(viewProvider.notifier).go('crates');
-                    ok.then((_) {
-                      if (context.mounted) Navigator.pop(context);
-                    });
+                    if (context.mounted) Navigator.pop(context);
                   },
                   child: const Text('Yes, delete crate'),
                 )
@@ -389,7 +413,7 @@ Future<void> showExportCrates(BuildContext context, WidgetRef ref) async {
             children: [
               HintText(
                 lib == null
-                    ? 'No _Serato_ folder was found. Choose one on Crates → Serato crates.'
+                    ? 'No _Serato_ folder was found. Choose one in Settings → Serato.'
                     : 'Each crate is saved into ${lib.dir}. A Serato crate with the same name is replaced. Close Serato first.',
               ),
               const SizedBox(height: 8),

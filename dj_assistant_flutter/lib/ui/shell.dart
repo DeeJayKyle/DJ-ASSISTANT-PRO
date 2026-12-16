@@ -148,7 +148,7 @@ class _ShellState extends ConsumerState<Shell> {
       // a busy database: next tick
     }
     bool live(String st) => st == 'running' || st == 'paused';
-    var changed = false;
+    var changed = false, busy = false;
     final sc = s.lastScan;
     if (sc != null) {
       if (live(_prevScan) && !live(sc.state)) {
@@ -160,6 +160,7 @@ class _ShellState extends ConsumerState<Shell> {
           error: sc.state == 'failed',
         );
       }
+      busy = live(sc.state);
       final done = sc.filesProcessed + sc.unchanged;
       if (sc.state == 'running' && done - _lastDone >= 500) {
         _lastDone = done;
@@ -168,18 +169,14 @@ class _ShellState extends ConsumerState<Shell> {
       _prevScan = sc.state;
     }
     for (final j in s.jobs.all()) {
+      if (live(j.state)) busy = true;
       final was = _prev[j.kind];
       if (was != null && live(was) && !live(j.state)) {
         changed = true;
-        final name = switch (j.kind) {
-          'online' => 'Online analysis',
-          'serato_sync' => 'Reading Serato BPM and key',
-          'file_sync' => 'Writing to music files',
-          _ => j.kind[0].toUpperCase() + j.kind.substring(1),
-        };
+        final name = jobName(j.kind);
         toast(
           j.state == 'failed'
-              ? '${j.kind} failed: ${j.message ?? ''}'
+              ? '$name failed: ${j.message ?? ''}'
               : '$name ${j.state}${j.errors > 0 ? ' (${j.errors} could not be processed)' : ''}.',
           error: j.state == 'failed',
         );
@@ -187,7 +184,9 @@ class _ShellState extends ConsumerState<Shell> {
       _prev[j.kind] = j.state;
     }
     if (changed) ref.read(versionProvider.notifier).bump();
-    setState(() {});
+    // live progress for the status bar and Sources page; the shell itself
+    // has nothing to redraw
+    if (busy || changed) ref.read(progressTickProvider.notifier).bump();
   }
 
   /// Ctrl+Tab / Ctrl+Shift+Tab: the next or previous tab of the open hub.
@@ -731,6 +730,7 @@ class _StatusBar extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DjTokens.of(context);
     final s = ref.watch(sessionProvider);
+    ref.watch(progressTickProvider);
     final on = ref.watch(onlineOnProvider);
     final sc = s.lastScan;
     final scanning =
@@ -758,10 +758,13 @@ class _StatusBar extends ConsumerWidget {
               final organise = set['organise_mode'] == true;
               final tags = set['allow_file_changes'] == true;
               final sync = set['sync_to_files'] == true;
+              final backups = set['write_backups'] == true;
               final writable = organise || tags || sync;
               return Tooltip(
                 message: sync
-                    ? 'Your changes to title, artist, album, genre, year, BPM and key are written into the music files, each after a verified backup, and can be rolled back. Turn it off in Settings → Changes to music files.'
+                    ? backups
+                          ? 'Your changes to title, artist, album, genre, year, BPM and key are written into the music files, each after a verified backup, and can be rolled back. Turn it off in Settings → Changes to music files.'
+                          : 'Your changes to title, artist, album, genre, year, BPM and key are written straight into the music files (no backup copy is kept; Undo under Changes writes the old values back). Turn backups on or writing off in Settings → Changes to music files.'
                     : writable
                     ? '${organise ? 'Organise Files mode' : 'Tag writing'} is on: music files can change, but only after a preview you approve, with a verified backup or restorable copy. Turn it off in Settings → Changes to music files.'
                     : 'Music files are only read. Tag writing and Organise Files mode are off.',
@@ -836,7 +839,7 @@ class _StatusBar extends ConsumerWidget {
                 _ => 'suggestions',
               }),
               child: Text(
-                '${j.state == 'paused' ? '⏸' : '⟳'} ${j.kind} ${j.done}/${j.total}',
+                '${j.state == 'paused' ? '⏸' : '⟳'} ${jobName(j.kind)} ${j.done}/${j.total}',
                 style: st(),
               ),
             ),

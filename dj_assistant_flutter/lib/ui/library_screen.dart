@@ -103,6 +103,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
   @override
   void dispose() {
+    _search.dispose();
     _searchFocus.dispose();
     _tableFocus.dispose();
     _scroll.dispose();
@@ -430,7 +431,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           icon: Icons.library_music_outlined,
           title:
               'Welcome, ${ref.watch(accountsProvider).accounts.where((a) => a.id == ref.watch(accountsProvider).currentId).firstOrNull?.name ?? 'DJ'}',
-          message: 'Add the folders that hold your music. DJ Assistant reads them to build a searchable catalogue on this computer. It never changes, moves or deletes your files, and never writes to Serato.',
+          message: ref.watch(settingsProvider)['sync_to_files'] == true
+              ? 'Add the folders that hold your music. DJ Assistant reads them to build a searchable catalogue on this computer. It never moves or deletes your files; tag fixes are written into them (Settings → Changes to music files).'
+              : 'Add the folders that hold your music. DJ Assistant reads them to build a searchable catalogue on this computer. It never changes, moves or deletes your files.',
           action: FilledButton.icon(
             onPressed: () => addMusicFolders(ref),
             icon: const Icon(Icons.create_new_folder_outlined),
@@ -761,10 +764,20 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       'artist' => txt(fmtText(r.artist)),
       'genre' => txt(fmtText(r.genre), color: t.muted),
       'year' => txt(fmtText(r.year)),
-      'bpm' => Row(children: [txt(fmtBpm(r.bpm)), src(r.bpmSource)]),
+      'bpm' => Row(
+        children: [
+          Flexible(child: txt(fmtBpm(r.bpm))),
+          src(r.bpmSource),
+        ],
+      ),
       'key' => Tooltip(
         message: keyHint(r.key) ?? '',
-        child: Row(children: [txt(fmtKey(r.key, notation)), src(r.keySource)]),
+        child: Row(
+          children: [
+            Flexible(child: txt(fmtKey(r.key, notation))),
+            src(r.keySource),
+          ],
+        ),
       ),
       'energy' => EnergyMeter(
         value: r.energy,
@@ -801,6 +814,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           setState(() {
             if (keys.isShiftPressed && _anchor != null) {
               final a = _anchor!.clamp(0, _total! - 1), b = i;
+              selected.clear();
               for (var k = a < b ? a : b; k <= (a < b ? b : a); k++) {
                 final x = rowAt(s, eff, k);
                 if (x != null) selected.add(x.id);
@@ -895,6 +909,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     LibraryQuery eff,
   ) {
     final ids = selected.toList();
+    final targets = [
+      for (final c in crates)
+        if (c.id != crate?.id) c,
+    ];
     void act(void Function() f, String msg) => guard(f, done: msg, bump: ref);
     return Card(
       child: Padding(
@@ -910,14 +928,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             ),
             MenuAnchor(
               builder: (c, ctl, _) => OutlinedButton.icon(
-                onPressed: ctl.open,
+                onPressed: targets.isEmpty ? null : ctl.open,
                 icon: const Icon(Icons.inventory_2_outlined, size: 16),
                 label: const Text('Add to crate'),
               ),
               menuChildren: [
-                for (final c in crates.where(
-                  (c) => c.id != crate?.id && c.kind != 'folder',
-                ))
+                for (final c in targets)
                   MenuItemButton(
                     onPressed: () => act(
                       () => s.crates.addTracks(c.id, ids),
@@ -969,11 +985,18 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             ),
             if (crate != null)
               OutlinedButton(
-                onPressed: () => act(() {
-                  s.crates.removeTracks(crate.id, ids);
-                  setState(selected.clear);
-                }, 'Removed from “${crate.name}”. Files are untouched.'),
-                child: const Text('Remove from crate'),
+                onPressed: () => act(
+                  () {
+                    s.crates.removeTracks(crate.id, ids);
+                    setState(selected.clear);
+                  },
+                  crate.smart
+                      ? 'Kept out of “${crate.name}” even though they match its rules. Files are untouched.'
+                      : 'Removed from “${crate.name}”. Files are untouched.',
+                ),
+                child: Text(
+                  crate.smart ? 'Keep out of this crate' : 'Remove from crate',
+                ),
               ),
             OutlinedButton.icon(
               onPressed: () => showWriteDialog(context, ref, ids),

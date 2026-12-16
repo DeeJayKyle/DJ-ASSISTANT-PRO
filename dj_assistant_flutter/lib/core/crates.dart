@@ -146,6 +146,11 @@ class CratesService {
     if (input.parentId == id) {
       throw CrateException('a crate cannot be inside itself');
     }
+    if (input.parentId != null && descendants(id).contains(input.parentId)) {
+      throw CrateException(
+        'a crate cannot be inside one of its own sub-crates',
+      );
+    }
     cat.db.execute(
       'UPDATE crates SET name=?, color=?, category=?, parent_id=?, rules_json=?, updated_at=? WHERE id=?',
       [
@@ -159,6 +164,26 @@ class CratesService {
       ],
     );
     return get(id);
+  }
+
+  /// Every crate under [id], at any depth.
+  Set<int> descendants(int id) {
+    final out = <int>{};
+    var level = [id];
+    while (level.isNotEmpty) {
+      final next = <int>[];
+      for (final p in level) {
+        for (final r in cat.db.select(
+          'SELECT id FROM crates WHERE parent_id=?',
+          [p],
+        )) {
+          final c = r['id'] as int;
+          if (out.add(c)) next.add(c);
+        }
+      }
+      level = next;
+    }
+    return out;
   }
 
   void delete(int id) {

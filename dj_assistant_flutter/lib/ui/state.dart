@@ -92,6 +92,21 @@ class Version extends Notifier<int> {
 
 final versionProvider = NotifierProvider<Version, int>(Version.new);
 
+/// Ticks while a scan or a background job runs (the shell polls them), so
+/// progress bars and Pause/Resume buttons follow along without re-reading
+/// the whole catalogue the way a [versionProvider] bump does.
+final progressTickProvider = NotifierProvider<Version, int>(Version.new);
+
+/// A background job's name for people ("analysis" → "Audio analysis").
+String jobName(String kind) => switch (kind) {
+  'online' => 'Online analysis',
+  'analysis' => 'Audio analysis',
+  'serato_sync' => 'Reading Serato BPM and key',
+  'file_sync' => 'Writing to music files',
+  'hash' => 'Fingerprinting files',
+  _ => kind.isEmpty ? kind : kind[0].toUpperCase() + kind.substring(1),
+};
+
 /// Which screen is open: an id ("library", "crate", "root", "studio:dj"…)
 /// with the crate or folder it shows.
 @immutable

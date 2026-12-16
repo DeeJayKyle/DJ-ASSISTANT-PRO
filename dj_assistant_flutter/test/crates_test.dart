@@ -165,6 +165,15 @@ void main() {
       throwsA(isA<CrateException>()),
     );
     expect(crates.list().map((x) => x.name), ['Gigs', 'Weddings']);
+    expect(crates.descendants(parent.id), {child.id});
+    expect(
+      () => crates.update(
+        parent.id,
+        CrateInput(name: 'Gigs', kind: 'manual', parentId: child.id),
+      ),
+      throwsA(isA<CrateException>()),
+      reason: 'a crate cannot go inside its own sub-crate',
+    );
     crates.delete(parent.id);
     expect(
       crates.get(child.id).parentId,

@@ -81,6 +81,21 @@ void main() {
     expect(lib.crates().map((c) => c.name), ['Deep']);
   });
 
+  test('merging a crate into its own sub-crate and deleting it is refused', () {
+    final a = track('a.mp3'), b = track('b.mp3');
+    lib.save('House', [a]);
+    lib.save('House%%Deep', [b]);
+    expect(
+      () => lib.merge(['House'], 'House%%Deep', removeSources: true),
+      throwsA(isA<SeratoLibraryException>()),
+    );
+    expect(lib.crates().map((c) => c.name), ['House', 'House%%Deep']);
+    expect(lib.crate('House%%Deep')!.paths, hasLength(1));
+    // keeping both is fine
+    lib.merge(['House'], 'House%%Deep');
+    expect(lib.crate('House%%Deep')!.paths, hasLength(2));
+  });
+
   test('nothing changes while Serato DJ is open', () {
     running = true;
     expect(
