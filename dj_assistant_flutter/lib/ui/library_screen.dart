@@ -8,6 +8,7 @@ import '../core/crates.dart';
 import '../core/library.dart';
 import '../core/library_edit.dart';
 import '../core/rules.dart';
+import '../core/undo.dart';
 import 'format.dart';
 import 'rules_ui.dart';
 import 'analyse_screen.dart' show startOnlineAnalysis;
@@ -103,6 +104,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
   @override
   void dispose() {
+    _search.dispose();
     _searchFocus.dispose();
     _tableFocus.dispose();
     _scroll.dispose();
@@ -343,6 +345,36 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   void initState() {
     super.initState();
     _search.text = _scoped ? '' : ref.read(libraryQueryProvider).text;
+    if (!_scoped) _loadQuick();
+  }
+
+  /// Genre, Decade, Format and Quality picks are remembered with the rest of
+  /// the Library's view (not in a crate's or folder's own view).
+  void _setQuick(String k, QuickOption? o) {
+    setState(() => _quick[k] = o);
+    _saveQuick();
+  }
+
+  void _saveQuick() {
+    if (_scoped) return;
+    setUiPref(ref.read(sessionProvider), 'library_quick', {
+      for (final e in _quick.entries)
+        if (e.value case final o?) e.key: {'label': o.label, 'node': o.node},
+    });
+  }
+
+  void _loadQuick() {
+    final m = uiPref(ref.read(sessionProvider), 'library_quick');
+    if (m is! Map) return;
+    for (final e in m.entries) {
+      final v = e.value;
+      if (v is Map && v['label'] is String && v['node'] is Map) {
+        _quick['${e.key}'] = QuickOption(
+          v['label'] as String,
+          (v['node'] as Map).cast<String, Object?>(),
+        );
+      }
+    }
   }
 
   LibraryQuery _effective(LibraryQuery base) {
@@ -430,7 +462,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           icon: Icons.library_music_outlined,
           title:
               'Welcome, ${ref.watch(accountsProvider).accounts.where((a) => a.id == ref.watch(accountsProvider).currentId).firstOrNull?.name ?? 'DJ'}',
-          message: 'Add the folders that hold your music. DJ Assistant reads them to build a searchable catalogue on this computer. It never changes, moves or deletes your files, and never writes to Serato.',
+          message: ref.watch(settingsProvider)['sync_to_files'] == true
+              ? 'Add the folders that hold your music. DJ Assistant reads them to build a searchable catalogue on this computer. It never moves or deletes your files; tag fixes are written into them (Settings → Changes to music files).'
+              : 'Add the folders that hold your music. DJ Assistant reads them to build a searchable catalogue on this computer. It never changes, moves or deletes your files.',
           action: FilledButton.icon(
             onPressed: () => addMusicFolders(ref),
             icon: const Icon(Icons.create_new_folder_outlined),
@@ -588,6 +622,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                       TextButton(
                         onPressed: () => setState(() {
                           _quick.clear();
+                          _saveQuick();
                           setQ(base.copyWith(clearFilters: true));
                         }),
                         child: const Text('Clear all'),
@@ -761,10 +796,20 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       'artist' => txt(fmtText(r.artist)),
       'genre' => txt(fmtText(r.genre), color: t.muted),
       'year' => txt(fmtText(r.year)),
-      'bpm' => Row(children: [txt(fmtBpm(r.bpm)), src(r.bpmSource)]),
+      'bpm' => Row(
+        children: [
+          Flexible(child: txt(fmtBpm(r.bpm))),
+          src(r.bpmSource),
+        ],
+      ),
       'key' => Tooltip(
         message: keyHint(r.key) ?? '',
-        child: Row(children: [txt(fmtKey(r.key, notation)), src(r.keySource)]),
+        child: Row(
+          children: [
+            Flexible(child: txt(fmtKey(r.key, notation))),
+            src(r.keySource),
+          ],
+        ),
       ),
       'energy' => EnergyMeter(
         value: r.energy,
@@ -801,6 +846,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           setState(() {
             if (keys.isShiftPressed && _anchor != null) {
               final a = _anchor!.clamp(0, _total! - 1), b = i;
+              selected.clear();
               for (var k = a < b ? a : b; k <= (a < b ? b : a); k++) {
                 final x = rowAt(s, eff, k);
                 if (x != null) selected.add(x.id);
@@ -844,13 +890,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       menuChildren: [
         if (active != null)
           MenuItemButton(
-            onPressed: () => setState(() => _quick[facet] = null),
+            onPressed: () => _setQuick(facet, null),
             child: const Text('Any'),
           ),
         for (final (v, n) in s.library.facet(facet))
           MenuItemButton(
-            onPressed: () => setState(
-              () => _quick[facet] = QuickOption(
+            onPressed: () => _setQuick(
+              facet,
+              QuickOption(
                 facet == 'decade' ? '${v}s' : v,
                 facet == 'decade'
                     ? cond('decade', 'eq', int.tryParse(v))
@@ -875,12 +922,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       menuChildren: [
         if (active != null)
           MenuItemButton(
-            onPressed: () => setState(() => _quick[k] = null),
+            onPressed: () => _setQuick(k, null),
             child: const Text('Any'),
           ),
         for (final o in opts)
           MenuItemButton(
-            onPressed: () => setState(() => _quick[k] = o),
+            onPressed: () => _setQuick(k, o),
             child: Text(o.label),
           ),
       ],
@@ -895,6 +942,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     LibraryQuery eff,
   ) {
     final ids = selected.toList();
+    final targets = [
+      for (final c in crates)
+        if (c.id != crate?.id) c,
+    ];
     void act(void Function() f, String msg) => guard(f, done: msg, bump: ref);
     return Card(
       child: Padding(
@@ -910,14 +961,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             ),
             MenuAnchor(
               builder: (c, ctl, _) => OutlinedButton.icon(
-                onPressed: ctl.open,
+                onPressed: targets.isEmpty ? null : ctl.open,
                 icon: const Icon(Icons.inventory_2_outlined, size: 16),
                 label: const Text('Add to crate'),
               ),
               menuChildren: [
-                for (final c in crates.where(
-                  (c) => c.id != crate?.id && c.kind != 'folder',
-                ))
+                for (final c in targets)
                   MenuItemButton(
                     onPressed: () => act(
                       () => s.crates.addTracks(c.id, ids),
@@ -935,14 +984,18 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               menuChildren: [
                 for (var n = 10; n >= 1; n--)
                   MenuItemButton(
-                    onPressed: () => act(
+                    onPressed: () => undoable(
+                      ref,
+                      () => EnergySnapshot.take(s.library, ids),
                       () => s.library.updateUserFields(ids, {'energy': n}),
                       'Energy set to $n.',
                     ),
                     child: Text('$n'),
                   ),
                 MenuItemButton(
-                  onPressed: () => act(
+                  onPressed: () => undoable(
+                    ref,
+                    () => EnergySnapshot.take(s.library, ids),
                     () => s.library.updateUserFields(ids, {'energy': null}),
                     'Energy cleared.',
                   ),
@@ -959,7 +1012,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                   ok: 'Add',
                 );
                 if (tag != null && tag.trim().isNotEmpty) {
-                  act(
+                  await undoable(
+                    ref,
+                    () => TagSnapshot.take(s.library, ids, tag.trim()),
                     () => s.library.setTags(ids, add: [tag.trim()]),
                     'Tagged ${plural(ids.length, 'track')}.',
                   );
@@ -969,11 +1024,20 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             ),
             if (crate != null)
               OutlinedButton(
-                onPressed: () => act(() {
-                  s.crates.removeTracks(crate.id, ids);
-                  setState(selected.clear);
-                }, 'Removed from “${crate.name}”. Files are untouched.'),
-                child: const Text('Remove from crate'),
+                onPressed: () => undoable(
+                  ref,
+                  () => CrateRowsSnapshot.take(s.cat, crate.id, ids),
+                  () {
+                    s.crates.removeTracks(crate.id, ids);
+                    setState(selected.clear);
+                  },
+                  crate.smart
+                      ? 'Kept out of “${crate.name}” even though they match its rules. Files are untouched.'
+                      : 'Removed from “${crate.name}”. Files are untouched.',
+                ),
+                child: Text(
+                  crate.smart ? 'Keep out of this crate' : 'Remove from crate',
+                ),
               ),
             OutlinedButton.icon(
               onPressed: () => showWriteDialog(context, ref, ids),

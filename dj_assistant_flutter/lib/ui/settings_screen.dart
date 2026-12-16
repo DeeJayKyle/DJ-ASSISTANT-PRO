@@ -101,6 +101,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ('amber', 'Amber'),
                   ('rose', 'Rose'),
                 ]),
+                // both were read by the app but had no switch anywhere
+                choice('motion', 'Animations', [
+                  ('full', 'Full'),
+                  ('reduced', 'Reduced'),
+                ]),
+                choice('surface', 'Panels', [
+                  ('glass', 'Glass'),
+                  ('solid', 'Solid'),
+                ]),
               ],
             ),
           ),
@@ -247,7 +256,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     subtitle: Text(
                       '${c['action']} · ${c['status']} · ${fmtDateTime(c['at'] as int?)}',
                     ),
-                    trailing: c['status'] == 'done'
+                    // only a change with a kept backup can be rolled back
+                    trailing:
+                        c['status'] == 'done' &&
+                            '${c['backup_path'] ?? ''}'.isNotEmpty
                         ? TextButton(
                             onPressed: () => guard(
                               () => s.safeWrite.rollback(c['id']! as int),
@@ -439,12 +451,11 @@ class ResetPanel extends ConsumerWidget {
               }
               await guard(
                 () {
+                  // sub-crates too (deleting a parent only moves them up)
                   var n = 0;
                   for (final c in s.crates.list()) {
-                    if (c.parentId == null) {
-                      s.crates.delete(c.id);
-                      n++;
-                    }
+                    s.crates.delete(c.id);
+                    n++;
                   }
                   return n;
                 },

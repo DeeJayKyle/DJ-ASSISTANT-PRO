@@ -19,6 +19,7 @@ class ActivityScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(sessionProvider);
     ref.watch(versionProvider);
+    ref.watch(progressTickProvider);
     final t = DjTokens.of(context);
     final roots = ref.watch(rootsProvider);
     final ScanProgress? sc = s.lastScan;
@@ -89,15 +90,21 @@ class ActivityScreen extends ConsumerWidget {
                           spacing: 8,
                           children: [
                             OutlinedButton(
-                              onPressed: () => sc.state == 'paused'
-                                  ? s.scan.resume()
-                                  : s.scan.pause(),
+                              onPressed: () {
+                                sc.state == 'paused'
+                                    ? s.scan.resume()
+                                    : s.scan.pause();
+                                ref.read(progressTickProvider.notifier).bump();
+                              },
                               child: Text(
                                 sc.state == 'paused' ? 'Resume' : 'Pause',
                               ),
                             ),
                             OutlinedButton(
-                              onPressed: s.scan.cancel,
+                              onPressed: () {
+                                s.scan.cancel();
+                                ref.read(progressTickProvider.notifier).bump();
+                              },
                               child: Text(
                                 'Cancel',
                                 style: TextStyle(color: t.danger),
@@ -303,6 +310,12 @@ class _HealthScreenState extends ConsumerState<HealthScreen> {
   late String? fix = widget.fix;
 
   @override
+  void didUpdateWidget(HealthScreen old) {
+    super.didUpdateWidget(old);
+    if (widget.fix != old.fix) fix = widget.fix;
+  }
+
+  @override
   Widget build(BuildContext context) {
     final s = ref.watch(sessionProvider);
     ref.watch(versionProvider);
@@ -439,6 +452,14 @@ class _HealthFixState extends ConsumerState<HealthFix> {
   final selected = <int>{};
   int offset = 0;
 
+  @override
+  void dispose() {
+    for (final c in edits.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
   String? _validate(String field, String v) {
     if (field == 'year') {
       final y = int.tryParse(v);
@@ -485,7 +506,7 @@ class _HealthFixState extends ConsumerState<HealthFix> {
     return PageFrame(
       title: label,
       subtitle: ref.watch(settingsProvider)['sync_to_files'] == true
-          ? "Fill in what's missing. Values are saved to DJ Assistant and written into the music files (backed up first; Settings → Changes to music files)."
+          ? "Fill in what's missing. Values are saved to DJ Assistant and written into the music files${ref.watch(settingsProvider)['write_backups'] == true ? ' (backed up first)' : ''}; see Settings → Changes to music files."
           : "Fill in what's missing. Values are saved to DJ Assistant's catalogue only — your music files and Serato are not changed.",
       actions: [
         TextButton.icon(
@@ -536,10 +557,21 @@ class _HealthFixState extends ConsumerState<HealthFix> {
                         child: TextField(
                           decoration: InputDecoration(
                             labelText: 'Set $f on all',
+                            helperText: 'Press Enter to apply',
                           ),
-                          onSubmitted: (v) => v.trim().isEmpty
-                              ? toast('Type a value to apply.', error: true)
-                              : save(selected.toList(), f, v.trim()),
+                          onSubmitted: (v) {
+                            if (v.trim().isEmpty) {
+                              return toast(
+                                'Type a value to apply.',
+                                error: true,
+                              );
+                            }
+                            save(selected.toList(), f, v.trim());
+                            // done with these tracks once the value is valid
+                            if (_validate(f, v.trim()) == null) {
+                              setState(selected.clear);
+                            }
+                          },
                         ),
                       ),
                   ],
@@ -705,13 +737,19 @@ class SuggestionsScreen extends ConsumerStatefulWidget {
 }
 
 class _SuggestionsScreenState extends ConsumerState<SuggestionsScreen> {
-  String status = 'accepted';
+  // what waits for a decision comes first (the sidebar badge counts it)
+  late String status =
+      (ref.read(sessionProvider).suggestions.counts()['pending'] ?? 0) > 0
+      ? 'pending'
+      : 'accepted';
   String? field, source;
   double min = 0.85;
   final selected = <int>{};
 
   void _show(String st) => setState(() {
     status = st;
+    field = null;
+    source = null;
     selected.clear();
   });
 

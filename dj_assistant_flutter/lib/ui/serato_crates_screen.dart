@@ -139,7 +139,9 @@ class _SeratoCratesState extends ConsumerState<SeratoCratesScreen> {
         title: Text('Merge “${c.label}” into…'),
         children: [
           for (final x in all)
-            if (x.name != c.name)
+            // not into itself or one of its own sub-crates (deleting the
+            // source afterwards would delete the target too)
+            if (x.name != c.name && !x.name.startsWith('${c.name}%%'))
               SimpleDialogOption(
                 onPressed: () => Navigator.pop(d, x.name),
                 child: Padding(
@@ -151,13 +153,36 @@ class _SeratoCratesState extends ConsumerState<SeratoCratesScreen> {
       ),
     );
     if (pick == null || !mounted) return;
-    final remove = await confirm(
-      context,
-      title: 'Delete “${c.label}” after merging?',
-      message:
-          'Its tracks are added to “${pick.split('%%').last}” either way. Choose Delete to remove “${c.label}” afterwards, or Cancel to keep both.',
-      ok: 'Delete',
+    final into = pick.split('%%').last;
+    final subs = all.where((x) => x.name.startsWith('${c.name}%%')).length;
+    // Three answers: Cancel no longer means "merge and keep both".
+    final remove = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: Text('Merge “${c.label}” into “$into”?'),
+        content: Text(
+          'Its tracks are added to “$into”. Keep “${c.label}” as well, or '
+          'delete it afterwards'
+          '${subs > 0 ? ' (with its ${plural(subs, 'sub-crate')})' : ''}. '
+          'A backup is made first.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(d),
+            child: const Text('Cancel'),
+          ),
+          OutlinedButton(
+            onPressed: () => Navigator.pop(d, false),
+            child: const Text('Merge and keep both'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(d, true),
+            child: Text('Merge and delete “${c.label}”'),
+          ),
+        ],
+      ),
     );
+    if (remove == null) return;
     await _change(
       'Merged into “${pick.split('%%').last}”.',
       (lib) => lib.merge([c.name], pick, removeSources: remove),

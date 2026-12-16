@@ -27,7 +27,7 @@ Future<void> showWriteDialog(
   final s = ref.read(sessionProvider);
   if (!s.safeWrite.enabled) {
     toast(
-      'Writing tags to files is turned off. Turn on “Write tags to music files” or Organise Files mode in Settings → Changes to music files first.',
+      'Writing tags to files is turned off. Turn on “Write changes into the music files” in Settings → Changes to music files first.',
       error: true,
     );
     return;

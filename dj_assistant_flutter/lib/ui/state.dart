@@ -11,6 +11,7 @@ import '../core/crates.dart';
 import '../core/limits.dart';
 import '../core/library_edit.dart';
 import '../core/roots.dart';
+import '../core/undo.dart';
 
 /// Where 1.x keeps its data (Tauri's app data folder for
 /// `com.deejaykyle.djassistant`), so 2.0 opens the same catalogues.
@@ -91,6 +92,21 @@ class Version extends Notifier<int> {
 }
 
 final versionProvider = NotifierProvider<Version, int>(Version.new);
+
+/// Ticks while a scan or a background job runs (the shell polls them), so
+/// progress bars and Pause/Resume buttons follow along without re-reading
+/// the whole catalogue the way a [versionProvider] bump does.
+final progressTickProvider = NotifierProvider<Version, int>(Version.new);
+
+/// A background job's name for people ("analysis" → "Audio analysis").
+String jobName(String kind) => switch (kind) {
+  'online' => 'Online analysis',
+  'analysis' => 'Audio analysis',
+  'serato_sync' => 'Reading Serato BPM and key',
+  'file_sync' => 'Writing to music files',
+  'hash' => 'Fingerprinting files',
+  _ => kind.isEmpty ? kind : kind[0].toUpperCase() + kind.substring(1),
+};
 
 /// Which screen is open: an id ("library", "crate", "root", "studio:dj"…)
 /// with the crate or folder it shows.
@@ -183,10 +199,56 @@ class LibraryQuery {
   );
 }
 
+/// The Library's search, filters and sort, kept per account in the
+/// `ui_prefs` setting so the Tracks page reopens the way it was left.
 class LibraryQueryNotifier extends Notifier<LibraryQuery> {
   @override
-  LibraryQuery build() => const LibraryQuery();
-  void set(LibraryQuery q) => state = q;
+  LibraryQuery build() {
+    final m = uiPref(ref.watch(sessionProvider), 'library');
+    if (m is! Map) return const LibraryQuery();
+    final f = m['filters'];
+    return LibraryQuery(
+      text: m['text'] is String ? m['text'] as String : '',
+      filters: f is Map ? f.cast<String, Object?>() : null,
+      sort: m['sort'] is String ? m['sort'] as String : null,
+      desc: m['desc'] == true,
+    );
+  }
+
+  void set(LibraryQuery q) {
+    state = q;
+    setUiPref(ref.read(sessionProvider), 'library', {
+      'text': q.text,
+      'filters': ?q.filters,
+      'sort': ?q.sort,
+      'desc': q.desc,
+    });
+  }
+}
+
+/// One remembered value from the account's `ui_prefs` setting.
+Object? uiPref(AppSession s, String key) {
+  try {
+    final p = s.settings.all()['ui_prefs'];
+    return p is Map ? p[key] : null;
+  } on Object {
+    return null;
+  }
+}
+
+/// Remembers [value] under [key] in `ui_prefs` (null forgets it). A value too
+/// large for the setting is not remembered; nothing else is affected.
+void setUiPref(AppSession s, String key, Object? value) {
+  try {
+    final p = <String, Object?>{
+      ...((s.settings.all()['ui_prefs'] as Map?) ?? const {})
+          .cast<String, Object?>(),
+    };
+    value == null ? p.remove(key) : p[key] = value;
+    s.settings.set('ui_prefs', p);
+  } on Object {
+    // too large or the database is busy: just not remembered
+  }
 }
 
 final libraryQueryProvider =
@@ -233,8 +295,9 @@ final onlineOnProvider = Provider<List<String>>((ref) {
 
 final messengerKey = GlobalKey<ScaffoldMessengerState>();
 
-/// A short message at the bottom of the window.
-void toast(String message, {bool error = false}) {
+/// A short message at the bottom of the window. With [undo] it carries an
+/// Undo button (and stays a little longer so there is time to press it).
+void toast(String message, {bool error = false, VoidCallback? undo}) {
   final m = messengerKey.currentState;
   if (m == null) return;
   m
@@ -243,9 +306,33 @@ void toast(String message, {bool error = false}) {
       SnackBar(
         content: Text(message),
         backgroundColor: error ? const Color(0xFF8E2C2C) : null,
-        duration: Duration(milliseconds: error ? 6500 : 3400),
+        duration: Duration(milliseconds: error || undo != null ? 6500 : 3400),
+        action: undo == null
+            ? null
+            : SnackBarAction(label: 'Undo', onPressed: undo),
       ),
     );
+}
+
+/// Runs [change] after taking [snapshot], then shows [done] with an Undo
+/// button that puts back what the snapshot saw.
+Future<void> undoable(
+  WidgetRef ref,
+  UndoSnapshot Function() snapshot,
+  void Function() change,
+  String done,
+) async {
+  final snap = await guard(snapshot);
+  if (snap == null) return;
+  final ok = await guard(() {
+    change();
+    return true;
+  }, bump: ref);
+  if (ok != true) return;
+  toast(
+    done,
+    undo: () => guard(snap.restore, done: 'Undone.', bump: ref),
+  );
 }
 
 /// Runs [f]; shows the error message as a toast instead of throwing. Returns

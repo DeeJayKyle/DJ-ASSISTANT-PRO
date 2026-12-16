@@ -46,7 +46,7 @@ class SettingsService {
       'theme': cat.getSetting('theme') ?? 'dark',
       'privacy_acknowledged': _flag('privacy_acknowledged', false),
       'sync_to_files': _flag('sync_to_files', true),
-      'write_backups': _flag('write_backups', false),
+      'write_backups': _flag('write_backups', true),
       'watch_enabled': _flag('watch_enabled', false),
       'auto_update': _flag('auto_update', true),
       'auto_install_update': _flag('auto_install_update', true),
