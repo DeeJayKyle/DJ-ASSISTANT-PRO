@@ -1,10 +1,11 @@
 import 'dart:async';
 
-import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../app/analyse_job.dart';
+import '../core/cloud_cache.dart';
+import '../services/cloud/cloud_crew.dart';
+import '../services/cloud/gemini_cloud_service.dart';
 import 'format.dart';
 import 'state.dart';
 import 'theme.dart';
@@ -22,7 +23,7 @@ final analyseTargetProvider =
       AnalyseTargetNotifier.new,
     );
 
-/// Runs Analyse on [ids] straight away (from the Library) and opens the page.
+/// Runs the crew on [ids] straight away (from the Library) and opens the page.
 Future<void> startOnlineAnalysis(WidgetRef ref, List<int> ids) async {
   if (ids.isEmpty) return;
   final s = ref.read(sessionProvider);
@@ -37,49 +38,43 @@ Future<void> startOnlineAnalysis(WidgetRef ref, List<int> ids) async {
   ref.read(viewProvider.notifier).go('analyse');
 }
 
-/// One online analyser as the page lists it.
-class _Analyser {
-  const _Analyser(this.id, this.name, this.gives, {this.key});
+/// One opt-in metadata service as the page lists it.
+class _Provider {
+  const _Provider(this.id, this.name, this.gives, {this.key});
   final String id, name, gives;
 
-  /// The credential it needs ("spotify", "youtube"), if any.
+  /// What its key is called, when it needs one.
   final String? key;
 }
 
-const _analysers = [
-  _Analyser(
+const _providers = [
+  _Provider(
     'musicbrainz',
     'MusicBrainz',
-    'Original year, album, label and genre tags. Free.',
+    'Recording, release, label and original year. Free.',
   ),
-  _Analyser(
-    'catalogs',
-    'Deezer + Apple Music',
-    'Genre, year, album and label. Free, no key. Two votes.',
+  _Provider(
+    'deezer',
+    'Deezer',
+    'Album, release date, label, genre and sometimes BPM. Free, no key.',
   ),
-  _Analyser(
-    'spotify',
-    'Spotify',
-    'Release year, album, artist genres. Needs a free developer key.',
-    key: 'spotify',
+  _Provider(
+    'getsongbpm',
+    'GetSongBPM',
+    'BPM and musical / Camelot key. Free key.',
+    key: 'GetSongBPM API key',
   ),
-  _Analyser(
-    'discogs',
-    'Discogs',
-    'Style, original year, album and label. Needs a free personal token.',
-    key: 'discogs',
-  ),
-  _Analyser(
-    'youtube',
-    'YouTube Music',
-    'Release year, album, label. Free key, about 100 tracks a day.',
-    key: 'youtube',
+  _Provider(
+    'lastfm',
+    'Last.fm',
+    'Genre and mood tags, similar tracks for Discovery. Free key.',
+    key: 'Last.fm API key',
   ),
 ];
 
-/// Analysis → Analyse: one button for BPM and key from Serato, energy (on
-/// every CPU core), and the online analysers on many tracks at once with the
-/// majority deciding the tags.
+/// Analysis → Analyse: the Cloud Analysis crew. Four stages (Scout,
+/// Librarian, Gemini Brain, Clerk) with live progress, pause and stop;
+/// Gemini and every metadata service are opt-in here.
 class AnalyseScreen extends ConsumerStatefulWidget {
   const AnalyseScreen({super.key});
   @override
@@ -119,41 +114,27 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
     final target = ref.read(analyseTargetProvider);
     guard(
       () => s.runAnalyse(scope: scope, ids: scope == 'ids' ? target?.$2 : null),
-      done: 'Analysing…',
+      done: 'The crew is on it…',
     );
     setState(() {});
   }
 
-  Future<void> _setKey(_Analyser a) async {
+  Future<void> _setKey(String id, String name, String label) async {
     final s = ref.read(sessionProvider);
     final v = await askText(
       context,
-      title: '${a.name} key',
-      label: switch (a.key) {
-        'spotify' => 'Client ID:Client secret',
-        'discogs' => 'Discogs personal access token',
-        _ => 'YouTube Data API key',
-      },
+      title: '$name key',
+      label: label,
       ok: 'Save',
+      obscure: true,
     );
     if (v == null) return;
     await guard(
       () {
-        s.settings.setSecret(a.key!, v);
-        s.settings.setService(a.id, true);
+        s.settings.setSecret(id, v);
+        s.settings.setService(id, true);
       },
-      done: '${a.name} is on.',
-      bump: ref,
-    );
-  }
-
-  Future<void> _pickOneTagger() async {
-    final s = ref.read(sessionProvider);
-    final f = await openFile(confirmButtonText: 'Use this program');
-    if (f == null) return;
-    await guard(
-      () => s.taggers.setPath('onetagger', f.path),
-      done: 'OneTagger found.',
+      done: '$name is on. The key is kept in Windows Credential Manager.',
       bump: ref,
     );
   }
@@ -166,20 +147,18 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
     final text = Theme.of(context).textTheme;
     final job = s.jobs.status('online');
     final live = job.state == 'running' || job.state == 'paused';
+    final paused = job.state == 'paused';
     final report = lastAnalyseReport(s.cat);
     final target = ref.watch(analyseTargetProvider);
     final services = {for (final x in s.settings.services()) '${x['id']}': x};
-    final serato = s.seratoDirs;
-    final otPath = s.taggers.path('onetagger');
-    final otOn = s.taggers.enabled('onetagger');
-    final voters =
-        _analysers.where((a) {
-          final x = services[a.id];
-          return x?['enabled'] == true &&
-              (a.key == null || x?['has_key'] == true);
-        }).length +
-        (services['catalogs']?['enabled'] == true ? 1 : 0) +
-        (otOn && otPath != null ? 1 : 0);
+    final settings = s.settings.all();
+    final geminiOn =
+        services['gemini']?['enabled'] == true &&
+        services['gemini']?['has_key'] == true;
+    final mode = ApplyMode.values.firstWhere(
+      (m) => m.id == settings['cloud_apply_mode'],
+      orElse: () => ApplyMode.review,
+    );
 
     final controls = Panel(
       child: Wrap(
@@ -210,6 +189,24 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
                   : (v) => setState(() => scope = v ?? 'new'),
             ),
           ),
+          SizedBox(
+            width: 260,
+            child: DropdownButtonFormField<String>(
+              isExpanded: true,
+              initialValue: mode.id,
+              decoration: const InputDecoration(labelText: 'Findings'),
+              items: [
+                for (final m in ApplyMode.values)
+                  DropdownMenuItem(value: m.id, child: Text(m.label)),
+              ],
+              onChanged: live
+                  ? null
+                  : (v) => guard(
+                      () => s.settings.set('cloud_apply_mode', v),
+                      bump: ref,
+                    ),
+            ),
+          ),
           FilledButton.icon(
             onPressed: live ? null : _run,
             style: FilledButton.styleFrom(
@@ -218,41 +215,92 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
                 vertical: Space.x4,
               ),
             ),
-            icon: const Icon(Icons.travel_explore_outlined),
+            icon: const Icon(Icons.cloud_sync_outlined),
             label: const Text('Analyse'),
           ),
-          if (live)
+          if (live) ...[
+            OutlinedButton.icon(
+              onPressed: () => s.jobs.pause('online', !paused),
+              icon: Icon(paused ? Icons.play_arrow : Icons.pause),
+              label: Text(paused ? 'Resume' : 'Pause'),
+            ),
             OutlinedButton.icon(
               onPressed: () => s.jobs.cancel('online'),
               icon: const Icon(Icons.stop),
               label: const Text('Stop'),
             ),
+          ],
         ],
       ),
     );
 
-    final status = live
-        ? Panel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(job.message ?? 'Working…', style: text.bodyMedium),
-                const SizedBox(height: Space.x2),
-                LinearProgressIndicator(
-                  value: job.total > 0 ? job.done / job.total : null,
-                ),
-                if (job.total > 0)
-                  Padding(
-                    padding: const EdgeInsets.only(top: Space.x1),
+    final stage = live ? (crewStageOf(job.message) ?? 1) : 0;
+    final crew = Panel(
+      title: 'Cloud Analysis crew',
+      subtitle: live
+          ? (paused ? 'Paused' : (job.message ?? 'Working…'))
+          : 'Four stages, one after the other. Pause or stop at any time.',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final (i, (name, what)) in crewStages.indexed)
+            Padding(
+              padding: const EdgeInsets.only(bottom: Space.x2),
+              child: Row(
+                children: [
+                  Icon(
+                    stage > i + 1
+                        ? Icons.check_circle
+                        : stage == i + 1
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                    color: stage >= i + 1 ? t.accent : t.faint,
+                    size: IconSizes.md,
+                  ),
+                  const SizedBox(width: Space.x3),
+                  SizedBox(
+                    width: 120,
                     child: Text(
-                      '${job.done} of ${job.total}',
-                      style: TextStyle(color: t.faint, fontSize: DjType.small),
+                      '${i + 1}. $name',
+                      style: text.labelLarge?.copyWith(
+                        fontWeight: stage == i + 1
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                      ),
                     ),
                   ),
-              ],
+                  Expanded(
+                    child: stage == i + 1
+                        ? LinearProgressIndicator(
+                            value: job.total > 0 ? job.done / job.total : null,
+                          )
+                        : Text(
+                            what,
+                            style: TextStyle(
+                              color: t.faint,
+                              fontSize: DjType.small,
+                            ),
+                          ),
+                  ),
+                  if (stage == i + 1 && job.total > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(left: Space.x3),
+                      child: Text(
+                        '${job.done} of ${job.total}',
+                        style: TextStyle(
+                          color: t.faint,
+                          fontSize: DjType.small,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
-          )
-        : report == null
+        ],
+      ),
+    );
+
+    final last = live || report == null
         ? null
         : Panel(
             child: Row(
@@ -291,37 +339,77 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
       ),
     );
 
-    final analysers = Panel(
-      title: 'Analysers',
+    final gemini = Panel(
+      title: 'Google Gemini',
       subtitle:
-          'Every analyser that is on is asked about each track at the same '
-          'time. For genre, year, album and label the answer most of them '
-          'agree on wins. A tie changes nothing, and replacing a value you '
-          'already have needs at least two analysers agreeing.',
+          '$geminiFlashModel hears a 25-second snippet of each track and '
+          'judges the metadata; $geminiEmbeddingModel makes sound-alike '
+          'vectors. Your own API key, kept in Windows Credential Manager.',
       child: Column(
         children: [
           row(
-            icon: Icons.album_outlined,
-            name: 'Serato DJ (BPM and key)',
-            gives: serato.isEmpty
-                ? 'No _Serato_ folder found. BPM and key tags in the files are used.'
-                : "Serato's own analysis from ${serato.join(', ')}",
-            on: true,
+            icon: Icons.auto_awesome_outlined,
+            name: 'Gemini analysis',
+            gives: services['gemini']?['has_key'] == true
+                ? 'BPM, key, energy, genre, mood, cue points and clean tags.'
+                : 'Add your Gemini API key (aistudio.google.com → Get API key).',
+            on: geminiOn,
+            extra: TextButton(
+              onPressed: () =>
+                  _setKey('gemini', 'Gemini', 'Gemini API key (AIza…)'),
+              child: Text(
+                services['gemini']?['has_key'] == true
+                    ? 'Change key'
+                    : 'Add key',
+              ),
+            ),
+            onChanged: live
+                ? null
+                : (v) {
+                    if (v && services['gemini']?['has_key'] != true) {
+                      _setKey('gemini', 'Gemini', 'Gemini API key (AIza…)');
+                      return;
+                    }
+                    guard(() => s.settings.setService('gemini', v), bump: ref);
+                  },
           ),
           row(
-            icon: Icons.bolt_outlined,
-            name: 'Energy (this computer)',
-            gives: '1–10 energy from the audio, for crates and sorting.',
-            on: s.settings.all()['energy_analysis'] == true,
+            icon: Icons.hub_outlined,
+            name: 'Sound-alike vectors',
+            gives:
+                'For Duplicates and "tracks that fit this crate". One extra '
+                'request per track.',
+            on: settings['cloud_embeddings'] == true,
             onChanged: live
                 ? null
                 : (v) => guard(
-                    () => s.settings.set('energy_analysis', v),
+                    () => s.settings.set('cloud_embeddings', v),
                     bump: ref,
                   ),
           ),
-          const Divider(),
-          for (final a in _analysers)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.x2),
+            child: HintText(
+              'Sent to Google: a 25-second mono 64 kbps snippet (cut on this '
+              'computer by ffmpeg, then deleted), the file and folder name, '
+              'the current tags and what the services below found. Analyses '
+              'are cached by the audio\'s fingerprint (SHA-256), so a track '
+              'is never sent twice. ${plural(s.cloudCache.size, 'track')} cached, '
+              '${plural(s.embeddings.count, 'vector')} stored.',
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final providers = Panel(
+      title: 'Metadata services',
+      subtitle:
+          'Ground truth for the Judge. Each is asked about every track at '
+          'once, at its own fair-use speed. Only artist and title are sent.',
+      child: Column(
+        children: [
+          for (final a in _providers)
             row(
               icon: Icons.public,
               name: a.name,
@@ -330,7 +418,7 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
               extra: a.key == null
                   ? null
                   : TextButton(
-                      onPressed: () => _setKey(a),
+                      onPressed: () => _setKey(a.id, a.name, a.key!),
                       child: Text(
                         services[a.id]?['has_key'] == true
                             ? 'Change key'
@@ -343,40 +431,21 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
                       if (v &&
                           a.key != null &&
                           services[a.id]?['has_key'] != true) {
-                        _setKey(a);
+                        _setKey(a.id, a.name, a.key!);
                         return;
                       }
                       guard(() => s.settings.setService(a.id, v), bump: ref);
                     },
             ),
-          row(
-            icon: Icons.sell_outlined,
-            name: 'OneTagger',
-            gives: otPath == null
-                ? 'Beatport, Traxsource, Juno and more. Not found: install it, '
-                      'or choose onetagger-cli.'
-                : 'Beatport, Traxsource, Juno and more (${s.taggers.oneTaggerPlatforms}). '
-                      'Works on temporary copies that are deleted afterwards.',
-            on: otOn && otPath != null,
-            extra: TextButton(
-              onPressed: _pickOneTagger,
-              child: Text(otPath == null ? 'Find…' : 'Change…'),
-            ),
-            onChanged: live || otPath == null
-                ? null
-                : (v) => guard(
-                    () => s.taggers.setEnabled('onetagger', v),
-                    bump: ref,
-                  ),
-          ),
           Padding(
             padding: const EdgeInsets.only(top: Space.x2),
-            child: HintText(
-              voters == 0
-                  ? 'Switch on at least one online analyser to fix genre, year and tags.'
-                  : '$voters vote(s) per track. Changes are written straight into your '
-                        'music files and listed under Changes, where Undo puts the old value back.',
-            ),
+            child: HintText(switch (mode) {
+              ApplyMode.review => 'Review first: every finding waits under Changes until you accept it.',
+              ApplyMode.fill => 'Fill empty fields: empty tags are filled at once; replacing a value waits under Changes.',
+              ApplyMode.confident =>
+                'Apply confident fixes: empty fields and fixes the Judge is at least '
+                    '${(confidentFix * 100).round()}% sure of are written at once. Undo is under Changes.',
+            }),
           ),
         ],
       ),
@@ -385,16 +454,20 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
     return PageFrame(
       title: 'Analyse',
       subtitle:
-          'BPM and key from Serato; genre, year, album and label from the '
-          'online analysers, many tracks at once. The majority wins and is '
-          'written into your files.',
+          'The Cloud Analysis crew: Gemini hears each track and judges its '
+          'tags against MusicBrainz, Deezer, GetSongBPM and Last.fm. '
+          'Findings go to Changes.',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           controls,
-          if (status != null) ...[const SizedBox(height: Space.x3), status],
           const SizedBox(height: Space.x3),
-          analysers,
+          crew,
+          if (last != null) ...[const SizedBox(height: Space.x3), last],
+          const SizedBox(height: Space.x3),
+          gemini,
+          const SizedBox(height: Space.x3),
+          providers,
         ],
       ),
     );

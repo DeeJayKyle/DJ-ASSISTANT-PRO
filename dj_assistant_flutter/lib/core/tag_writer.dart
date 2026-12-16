@@ -947,6 +947,14 @@ List<String> untouchedTags(String path, String kind, Iterable<String> edited) {
 /// `audio_hash` defines the region.
 String audioHash(String path, String kind) {
   final b = File(path).readAsBytesSync();
+  final (start, end) = audioRegion(b, kind) ?? _fail('unsupported');
+  return blake3Hex(Uint8List.sublistView(b, start, end));
+}
+
+/// Where the audio data sits in a file's bytes (the tags left out), or
+/// null for a [kind] whose tags this app does not parse (then the whole
+/// file is the audio).
+(int, int)? audioRegion(Uint8List b, String kind) {
   int start, end;
   switch (kind) {
     case 'mp3':
@@ -974,7 +982,8 @@ String audioHash(String path, String kind) {
       start = mdat.body;
       end = mdat.end;
     default:
-      _fail('unsupported');
+      return null;
   }
-  return blake3Hex(Uint8List.sublistView(b, start, end < start ? start : end));
+  start = start.clamp(0, b.length);
+  return (start, end < start ? start : end);
 }

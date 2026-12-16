@@ -37,20 +37,6 @@ String titleCase(String g) => g
     .map((w) => w.isEmpty ? '' : w[0].toUpperCase() + w.substring(1))
     .join(' ');
 
-/// Spotify-style pitch class (0 = C) and mode (1 = major) as a key name.
-String? pitchClassKey(int key, int mode) {
-  const n = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-  if (key < 0 || key >= 12) return null;
-  return '${n[key]}${mode == 1 ? '' : 'm'}';
-}
-
-/// The date [days] ago as YYYY-MM-DD (UTC).
-String daysAgo(int days) {
-  final d = DateTime.now().toUtc().subtract(Duration(days: days));
-  String two(int n) => n.toString().padLeft(2, '0');
-  return '${d.year.toString().padLeft(4, '0')}-${two(d.month)}-${two(d.day)}';
-}
-
 String _credit(Map r) =>
     list(r['artist-credit'])
         .whereType<Map>()
@@ -84,119 +70,6 @@ CatalogMatch? parseDeezer(Object? track, Object? album) {
     isrc: text(at(track, 'isrc')),
   );
 }
-
-CatalogMatch parseSpotifyTrack(Object? t) {
-  final date = str(at(t, 'album/release_date'));
-  return CatalogMatch(
-    source: 'Spotify',
-    title: str(at(t, 'name')) ?? '',
-    artist: [for (final a in list(at(t, 'artists'))) ?str(at(a, 'name'))]
-        .join(', '),
-    album: str(at(t, 'album/name')),
-    durationMs: integer(at(t, 'duration_ms')),
-    releaseDate: (date == null || date.isEmpty) ? null : date,
-    isrc: str(at(t, 'external_ids/isrc')),
-  );
-}
-
-/// Spotify audio features (tempo, key, mode), when the app is allowed them.
-void applyAudioFeatures(CatalogMatch m, Object? f) {
-  final t = number(at(f, 'tempo'));
-  m.bpm = (t != null && t > 0) ? t : null;
-  final k = integer(at(f, 'key')), mode = integer(at(f, 'mode'));
-  if (k != null && mode != null) m.key = pitchClassKey(k, mode);
-}
-
-/// ISO 8601 duration ("PT4M8S", "PT1H2M") in milliseconds.
-int? isoDurationMs(String d) {
-  if (!d.startsWith('PT')) return null;
-  var total = 0;
-  var num = '';
-  for (final c in d.substring(2).split('')) {
-    if (RegExp(r'\d').hasMatch(c)) {
-      num += c;
-    } else {
-      final n = int.tryParse(num);
-      if (n == null) return null;
-      num = '';
-      final unit = switch (c) {
-        'H' => 3600000,
-        'M' => 60000,
-        'S' => 1000,
-        _ => null,
-      };
-      if (unit == null) return null;
-      total += n * unit;
-    }
-  }
-  return total;
-}
-
-/// A YouTube Music release (an auto-generated "Artist - Topic" video).
-CatalogMatch? parseYoutubeRelease(Object? v) {
-  final channel = str(at(v, 'snippet/channelTitle'));
-  if (channel == null || !channel.endsWith(' - Topic')) return null;
-  final title = str(at(v, 'snippet/title'));
-  if (title == null) return null;
-  final desc = str(at(v, 'snippet/description')) ?? '';
-  String? lineAfter(String prefix) {
-    for (final l in desc.split('\n')) {
-      final t = l.trim();
-      if (t.startsWith(prefix)) return t.substring(prefix.length).trim();
-    }
-    return null;
-  }
-
-  final paras = desc
-      .split('\n\n')
-      .map((p) => p.trim())
-      .where((p) => p.isNotEmpty)
-      .toList();
-  final credit = paras.indexWhere((p) => p.contains(' · '));
-  String? album;
-  if (credit >= 0 && credit + 1 < paras.length) {
-    final p = paras[credit + 1];
-    if (!p.startsWith('℗') &&
-        !p.startsWith('Released on') &&
-        !p.contains('\n')) {
-      album = p;
-    }
-  }
-  var artist = channel.substring(0, channel.length - ' - Topic'.length);
-  if (credit >= 0) {
-    final parts = paras[credit].split(' · ');
-    if (parts.length > 1) artist = parts[1];
-  }
-  final dur = str(at(v, 'contentDetails/duration'));
-  return CatalogMatch(
-    source: 'YouTube Music',
-    title: title,
-    artist: artist,
-    album: album,
-    durationMs: dur == null ? null : isoDurationMs(dur),
-    releaseDate: lineAfter('Released on: '),
-    label: lineAfter('Provided to YouTube by '),
-  );
-}
-
-List<CatalogMatch> parseItunes(Object? v) => [
-  for (final r in list(at(v, 'results')))
-    if (str(at(r, 'kind')) == null || str(at(r, 'kind')) == 'song')
-      if (str(at(r, 'trackName')) case final title?)
-        if (str(at(r, 'artistName')) case final artist?)
-          CatalogMatch(
-            source: 'Apple Music',
-            title: title,
-            artist: artist,
-            album: str(at(r, 'collectionName')),
-            durationMs: integer(at(r, 'trackTimeMillis')),
-            releaseDate: switch (str(at(r, 'releaseDate'))) {
-              final d? => d.length > 10 ? d.substring(0, 10) : d,
-              null => null,
-            },
-            genres: [?str(at(r, 'primaryGenreName'))],
-          ),
-];
 
 List<MbRecording> parseMbRecordings(Object? v) => [
   for (final r in list(at(v, 'recordings')).whereType<Map>())
@@ -245,42 +118,64 @@ String? camelotOf(String k) {
   return (c != null && parseCamelot(c) != null) ? c : null;
 }
 
-/// Discogs database search (`type=release`): each release that holds the
-/// track [title] by [artist]. Discogs titles read "Artist - Release"; its
-/// styles ("Deep House") are more precise than its genres ("Electronic"),
-/// so they come first. Earliest release first, so the original wins over
-/// reissues.
-List<CatalogMatch> parseDiscogsSearch(Object? v, String artist, String title) {
-  final out = <CatalogMatch>[];
-  for (final r in list(at(v, 'results'))) {
-    final full = str(at(r, 'title'));
-    if (full == null) continue;
-    final i = full.indexOf(' - ');
-    final a = i < 0
-        ? artist
-        : full.substring(0, i).replaceAll(RegExp(r' \(\d+\)$'), '');
-    final album = i < 0 ? full : full.substring(i + 3);
-    final year = str(at(r, 'year')) ?? integer(at(r, 'year'))?.toString();
-    out.add(
+/// GetSongBPM search (`type=both`): tempo and key of each song found.
+List<CatalogMatch> parseGetSongBpm(Object? v) => [
+  for (final r in list(at(v, 'search')))
+    if (str(at(r, 'title')) case final t?)
       CatalogMatch(
-        source: 'Discogs',
-        title: title,
-        artist: a.trim(),
-        album: album.trim(),
-        releaseDate: year != null && year.length == 4 ? year : null,
-        genres: [
-          for (final g in [...list(at(r, 'style')), ...list(at(r, 'genre'))])
-            ?str(g),
-        ],
-        label: switch (list(at(r, 'label'))) {
-          [final l, ...] => str(l),
+        source: 'GetSongBPM',
+        title: t,
+        artist: str(at(r, 'artist/name')) ?? str(at(r, 'artist/0/name')) ?? '',
+        album: str(at(r, 'album/title')),
+        releaseDate: switch (at(r, 'album/year')) {
+          final int y => '$y',
+          final String y when y.isNotEmpty => y,
           _ => null,
         },
+        bpm: switch (number(at(r, 'tempo')) ??
+            double.tryParse(str(at(r, 'tempo')) ?? '')) {
+          final b? when b > 0 => b,
+          _ => null,
+        },
+        key: str(at(r, 'camelot')) ?? str(at(r, 'key_of')),
       ),
-    );
-  }
-  out.sort(
-    (x, y) => (x.releaseDate ?? '9999').compareTo(y.releaseDate ?? '9999'),
+];
+
+/// Last.fm `track.getInfo`: community tags (genre and mood), album and
+/// length. Tags are ordered by how many listeners used them.
+CatalogMatch? parseLastFmTrack(Object? v) {
+  final t = at(v, 'track');
+  final title = str(at(t, 'name'));
+  final artist = str(at(t, 'artist/name'));
+  if (title == null || artist == null) return null;
+  final dur =
+      integer(at(t, 'duration')) ?? int.tryParse(str(at(t, 'duration')) ?? '');
+  return CatalogMatch(
+    source: 'Last.fm',
+    title: title,
+    artist: artist,
+    album: str(at(t, 'album/title')),
+    durationMs: dur != null && dur > 0 ? dur : null,
+    genres: [
+      for (final g in list(at(t, 'toptags/tag')))
+        if (str(at(g, 'name')) case final n? when n.trim().isNotEmpty)
+          titleCase(n.trim().toLowerCase()),
+    ].take(8).toList(),
   );
-  return out;
 }
+
+/// Last.fm `track.getSimilar`: (artist, title, match 0–1).
+List<(String, String, double)> parseLastFmSimilar(Object? v) => [
+  for (final t in list(at(v, 'similartracks/track')))
+    if ((str(at(t, 'artist/name')), str(at(t, 'name'))) case (
+      final a?,
+      final n?,
+    ))
+      (
+        a,
+        n,
+        number(at(t, 'match')) ??
+            double.tryParse(str(at(t, 'match')) ?? '') ??
+            0,
+      ),
+];

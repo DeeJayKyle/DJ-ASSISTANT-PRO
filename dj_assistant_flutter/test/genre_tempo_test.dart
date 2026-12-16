@@ -1,5 +1,4 @@
-import 'package:dj_assistant/analysis/analysis.dart' show analyseFile;
-import 'package:dj_assistant/analysis/beatgrid.dart';
+import 'package:dj_assistant/core/beatgrid.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Half or double time can't be heard; the genre settles it.
@@ -16,20 +15,5 @@ void main() {
     expect(foldBpmForGenre(145, 'R&B'), 72.5);
     expect(foldBpmForGenre(64, 'Techno'), 128);
     expect(foldBpmForGenre(100, 'Pop'), isNull, reason: 'no reliable range');
-  });
-
-  test('analysis with a genre hint', () {
-    const dnb = 'test/fixtures/analysis/dnb174.flac';
-    final plain = analyseFile(dnb);
-    expect(plain.bpm, 87.0, reason: 'without a genre: half time, as 1.x');
-    expect(plain.bpmAlt, 174.0);
-    final tagged = analyseFile(dnb, genre: 'Drum & Bass');
-    expect(tagged.bpm, 174.0);
-    expect(tagged.bpmAlt, 87.0, reason: 'the other reading stays offered');
-    final slow = analyseFile(
-      'test/fixtures/analysis/slow90_fsmin.flac',
-      genre: 'Hip Hop',
-    );
-    expect(slow.bpm, 90.0);
   });
 }

@@ -6,6 +6,8 @@ import 'package:path/path.dart' as p;
 import '../core/analysis_store.dart';
 import '../core/autoprep.dart';
 import '../core/catalogue.dart';
+import '../core/cloud_cache.dart';
+import '../core/embeddings.dart';
 import '../core/crates.dart';
 import '../core/dj_export.dart';
 import '../core/file_sync.dart';
@@ -22,17 +24,24 @@ import '../core/serato_backup.dart';
 import '../core/serato_library.dart';
 import '../core/settings.dart';
 import '../core/suggestions.dart';
-import '../core/taggers.dart';
 import '../core/templates.dart';
 import '../core/watcher.dart';
 import '../online/credentials.dart';
 import '../online/http_online.dart';
 import '../online/online.dart';
-import 'analyse_job.dart';
+import '../services/cloud/audio_snippet_service.dart';
+import '../services/cloud/cloud_crew.dart';
+import '../services/cloud/gemini_cloud_service.dart';
 
 /// Builds the online implementation inside a job's isolate (top-level, so it
 /// can be sent there).
 Online defaultOnline() => HttpOnline();
+
+/// Builds the Gemini client inside a job's isolate.
+GeminiCloud defaultGemini(String apiKey) => GeminiCloudService(apiKey);
+
+/// Builds the snippet slicer inside a job's isolate.
+SnippetSource defaultSnippets() => AudioSnippetService();
 
 /// One open catalogue (one DJ account) with every service on it.
 class AppSession {
@@ -42,6 +51,8 @@ class AppSession {
     Secrets? secrets,
     JobsController? jobs,
     this.onlineFactory = defaultOnline,
+    this.geminiFactory = defaultGemini,
+    this.snippetFactory = defaultSnippets,
   }) : cat = Catalogue.open(dbPath),
        online = online ?? HttpOnline(),
        secrets = secrets ?? platformSecrets(),
@@ -58,6 +69,20 @@ class AppSession {
 
   /// Makes an [Online] inside background isolates.
   final Online Function() onlineFactory;
+
+  /// Makes the Gemini client (in background isolates too).
+  final GeminiCloud Function(String apiKey) geminiFactory;
+
+  /// Makes the ffmpeg snippet slicer (in background isolates).
+  final SnippetSource Function() snippetFactory;
+
+  /// A Gemini client for the Assistant and Discovery, or null while Gemini
+  /// is off or has no key.
+  GeminiCloud? get gemini {
+    if (!serviceEnabled(cat, 'gemini')) return null;
+    final k = secrets.get('gemini');
+    return k == null ? null : geminiFactory(k);
+  }
 
   late final ScanService scan;
   ScanProgress? lastScan;
@@ -78,7 +103,8 @@ class AppSession {
   late final djExport = DjExportService(cat);
   late final serato = SeratoService(cat);
   late final removal = RemovalService(cat);
-  late final taggers = TaggerService(cat, dataDir);
+  late final cloudCache = CloudCache(cat);
+  late final embeddings = EmbeddingStore(cat);
   late final watcher = FolderWatcher(cat);
 
   /// The `_Serato_` folders used: the one chosen in Settings, else every one
@@ -169,33 +195,25 @@ class AppSession {
     ].join('; ');
   }
 
-  Map<String, Object?> startAnalysis({List<int>? ids, bool force = false}) =>
-      _launch('analysis', analysisJob(dbPath, only: ids, force: force));
-
-  /// The Analyse button: Serato BPM/key, energy, every online analyser at
-  /// once (majority wins) and writing into the files. After scans it runs
-  /// on new and incomplete tracks by itself.
+  /// The Analyse button: the Cloud Analysis crew (Scout, Librarian, Gemini
+  /// Brain, Clerk) on new and incomplete tracks, every track, or [ids].
+  /// After scans it runs on new and incomplete tracks by itself.
   Map<String, Object?> runAnalyse({String scope = 'new', List<int>? ids}) {
-    final make = onlineFactory;
     final store = secrets is MemorySecrets ? secrets : null;
-    final oneTagger = taggers.enabled('onetagger')
-        ? taggers.path('onetagger')
-        : null;
     return _launch(
       'online',
-      analyseJob(
-        AnalysePlan(
+      cloudCrewJob(
+        CrewPlan(
           dbPath: dbPath,
           dataDir: dataDir,
           scope: scope,
           ids: ids,
           seratoDirs: seratoDirs,
-          oneTaggerExe: oneTagger,
-          oneTaggerPlatforms: taggers.oneTaggerPlatforms,
-          energy: settings.all()['energy_analysis'] == true,
         ),
-        makeOnline: make,
+        makeOnline: onlineFactory,
         makeSecrets: () => store ?? platformSecrets(),
+        makeGemini: geminiFactory,
+        makeSnippets: snippetFactory,
       ),
     );
   }

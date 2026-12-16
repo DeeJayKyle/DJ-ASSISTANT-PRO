@@ -111,7 +111,7 @@ const hubs = <Hub>[
     'hub:metadata',
     'Metadata & Analysis',
     Icons.insights_outlined,
-    'Your tracks, audio analysis and online tag lookup, synced to files and Serato.',
+    'Your tracks, cloud analysis with Gemini, duplicates and discovery, synced to files and Serato.',
     Color(0xFFA78BFA),
     Color(0xFF6D28D9),
     [
@@ -128,10 +128,10 @@ const hubs = <Hub>[
         'Analyse',
         Icons.travel_explore_outlined,
         hint:
-            'One button: BPM and key (Serato first, then this computer), '
-            'energy, and every online analyser at once. The majority answer '
-            'is written into your files and Serato.',
-        related: ['suggestions', 'health'],
+            'The Cloud Analysis crew: Gemini hears each track and judges its '
+            'tags against MusicBrainz, Deezer, GetSongBPM and Last.fm. '
+            'Findings go to Changes.',
+        related: ['suggestions', 'duplicates'],
       ),
       HubTab(
         'suggestions',
@@ -139,9 +139,27 @@ const hubs = <Hub>[
         Icons.history,
         pageTitle: 'Suggestions',
         hint:
-            'Every change the analysers made, with its sources. Undo puts the '
-            'old value back in the file.',
+            'Every finding and change, with its sources. Accept, reject, or '
+            'Undo to put the old value back in the file.',
         related: ['analyse', 'health'],
+      ),
+      HubTab(
+        'duplicates',
+        'Duplicates',
+        Icons.content_copy_outlined,
+        hint:
+            'Tracks that sound the same (Gemini Embedding vectors), and '
+            'tracks that fit a crate.',
+        related: ['discovery', 'analyse'],
+      ),
+      HubTab(
+        'discovery',
+        'Discovery',
+        Icons.explore_outlined,
+        hint:
+            'Which songs of a Spotify, YouTube or CSV tracklist you already '
+            'have, and tracks like a seed.',
+        related: ['duplicates'],
       ),
       HubTab(
         'health',

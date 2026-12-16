@@ -53,6 +53,16 @@ void main() {
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
     expect(find.text('Keyboard shortcuts'), findsNothing);
+    // Ctrl+J opens and closes the Assistant panel
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyJ);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('Assistant'), findsOneWidget);
+    expect(find.textContaining('cannot change your files'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close (Ctrl+J)'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('cannot change your files'), findsNothing);
     // close the catalogue, or Windows won't delete its folder
     await tester.pumpWidget(const SizedBox());
     container.dispose();

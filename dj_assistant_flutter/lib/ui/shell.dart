@@ -1,3 +1,5 @@
+import 'assistant_panel.dart';
+
 import 'dart:async';
 
 import 'package:desktop_drop/desktop_drop.dart';
@@ -228,6 +230,8 @@ class _ShellState extends ConsumerState<Shell> {
             showGoTo(context, ref),
         const SingleActivator(LogicalKeyboardKey.keyP, control: true): () =>
             showGoTo(context, ref),
+        const SingleActivator(LogicalKeyboardKey.keyJ, control: true): () =>
+            ref.read(assistantOpenProvider.notifier).toggle(),
         const SingleActivator(LogicalKeyboardKey.comma, control: true): () =>
             ref.read(viewProvider.notifier).go('settings'),
         const SingleActivator(LogicalKeyboardKey.digit0, control: true): () =>
@@ -282,6 +286,7 @@ class _ShellState extends ConsumerState<Shell> {
                 body: LayoutBuilder(
                   builder: (context, box) {
                     final rail = box.maxWidth < 1240;
+                    final assistant = ref.watch(assistantOpenProvider);
                     return Column(
                       children: [
                         const _TitleBar(),
@@ -292,6 +297,13 @@ class _ShellState extends ConsumerState<Shell> {
                               _Sidebar(rail: rail),
                               const VerticalDivider(width: 1),
                               Expanded(child: body),
+                              if (assistant) ...[
+                                const VerticalDivider(width: 1),
+                                SizedBox(
+                                  width: box.maxWidth < 1100 ? 320 : 380,
+                                  child: const AssistantPanel(),
+                                ),
+                              ],
                             ],
                           ),
                         ),
@@ -343,6 +355,12 @@ class _TitleBar extends ConsumerWidget {
             onPressed: ref.read(viewProvider.notifier).canGoForward
                 ? () => ref.read(viewProvider.notifier).forward()
                 : null,
+          ),
+          IconButton(
+            tooltip: 'Assistant (Ctrl+J)',
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+            onPressed: () => ref.read(assistantOpenProvider.notifier).toggle(),
           ),
           IconButton(
             tooltip: 'Go to a page (Ctrl+K)',

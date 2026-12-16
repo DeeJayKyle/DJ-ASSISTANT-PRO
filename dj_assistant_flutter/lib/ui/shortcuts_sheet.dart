@@ -28,6 +28,7 @@ const shortcutGroups = <(String, List<(String, String)>)>[
       ('Mouse wheel over the tabs', 'Switch tabs'),
       ('Right-click a Home tile', 'Its links as a menu'),
       ('Ctrl + ,', 'Settings'),
+      ('Ctrl + J', 'Open or close the Assistant'),
     ],
   ),
   (

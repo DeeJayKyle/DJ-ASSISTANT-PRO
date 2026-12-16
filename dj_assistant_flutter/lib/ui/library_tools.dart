@@ -24,7 +24,7 @@ class ActivityScreen extends ConsumerWidget {
     final ScanProgress? sc = s.lastScan;
     final scanning =
         sc != null && (sc.state == 'running' || sc.state == 'paused');
-    final an = s.jobs.status('analysis');
+    final an = s.jobs.status('online');
     final anLive = an.state == 'running' || an.state == 'paused';
     final summary = s.analysis.summary();
     final watch = s.watcher;
@@ -173,8 +173,8 @@ class ActivityScreen extends ConsumerWidget {
           ),
           gap,
           Panel(
-            title: 'Audio analysis',
-            subtitle: 'Energy (1–10) and loudness, plus BPM and key for tracks Serato has not analysed, measured on this computer. Start it from the Analyse tab.',
+            title: 'Cloud analysis',
+            subtitle: 'BPM, key, energy, genre and cue points heard by Gemini in a 25-second snippet. Start it from the Analyse tab.',
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -202,7 +202,7 @@ class ActivityScreen extends ConsumerWidget {
                   ProgressLine(
                     label: an.state == 'paused'
                         ? 'Analysis paused'
-                        : 'Analysing…',
+                        : 'The cloud crew is working…',
                     done: an.done,
                     total: an.total,
                     message: an.message,
@@ -212,11 +212,11 @@ class ActivityScreen extends ConsumerWidget {
                     children: [
                       OutlinedButton(
                         onPressed: () =>
-                            s.jobs.pause('analysis', an.state != 'paused'),
+                            s.jobs.pause('online', an.state != 'paused'),
                         child: Text(an.state == 'paused' ? 'Resume' : 'Pause'),
                       ),
                       OutlinedButton(
-                        onPressed: () => s.jobs.cancel('analysis'),
+                        onPressed: () => s.jobs.cancel('online'),
                         child: Text(
                           'Cancel',
                           style: TextStyle(color: t.danger),
@@ -227,7 +227,7 @@ class ActivityScreen extends ConsumerWidget {
                 ],
                 const SizedBox(height: 6),
                 HintText(
-                  'Ogg and Opus files need Microsoft\'s free Web Media Extensions to be analysed (method ${summary['method']} v${summary['version']}).',
+                  '${plural(s.cloudCache.size, 'track')} in the analysis cache: a file seen again (renamed, re-tagged or copied) costs no API call.',
                 ),
               ],
             ),

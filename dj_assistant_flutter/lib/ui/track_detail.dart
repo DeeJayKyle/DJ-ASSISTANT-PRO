@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../analysis/beatgrid.dart';
+import '../core/beatgrid.dart';
 import '../core/folders.dart';
 import '../core/library.dart';
 import '../core/library_edit.dart';
@@ -162,13 +162,6 @@ class _TrackDetailPaneState extends ConsumerState<TrackDetailPane> {
             ),
           if (a != null && a['status'] == 'ok')
             section('Analysis (estimates)', [
-              SizedBox(
-                height: 64,
-                child: Waveform(
-                  peaks: (a['waveform'] as List?)?.cast<int>() ?? const [],
-                  cues: a,
-                ),
-              ),
               kv(
                 'BPM',
                 Wrap(
@@ -176,10 +169,6 @@ class _TrackDetailPaneState extends ConsumerState<TrackDetailPane> {
                   children: [
                     Text(
                       '${fmtBpm(a['bpm'] as num?)}${a['bpm_alt'] != null ? ' (or ${fmtBpm(a['bpm_alt'] as num?)})' : ''}  ',
-                    ),
-                    Text(
-                      'conf. ${(((a['bpm_confidence'] as num?) ?? 0) * 100).round()}%',
-                      style: TextStyle(color: t.faint, fontSize: DjType.small),
                     ),
                     if (a['bpm'] != null)
                       TextButton(
@@ -216,11 +205,7 @@ class _TrackDetailPaneState extends ConsumerState<TrackDetailPane> {
                     '${grid.stable ? 'steady' : '${grid.markers.length} tempo changes'} · '
                     'first beat ${(grid.firstBeatMs / 1000).toStringAsFixed(2)} s · '
                     'bar 1 at ${(grid.downbeatMs / 1000).toStringAsFixed(2)} s'
-                    '${grid.source == 'serato'
-                        ? ' · from Serato'
-                        : grid.downbeatConfidence < 0.1
-                        ? ' · bar line uncertain'
-                        : ''}',
+                    '${grid.source == 'serato' ? ' · from Serato' : ''}',
                   ),
                 ),
               if (serato?['bpm'] != null)
@@ -270,16 +255,10 @@ class _TrackDetailPaneState extends ConsumerState<TrackDetailPane> {
                 ),
               ),
               kv(
-                'Loudness',
-                Text(
-                  '${a['loudness_lufs'] != null ? '${(a['loudness_lufs']! as num).toStringAsFixed(1)} LUFS' : unknown} · peak ${a['peak_dbfs'] ?? unknown} dBFS',
-                ),
-              ),
-              kv(
                 'Intro / outro',
                 Text(
-                  '${fmtDuration(((a['intro_end_ms'] as int?) ?? 0) - ((a['silence_start_ms'] as int?) ?? 0))} / '
-                  '${a['outro_start_ms'] != null && a['duration_ms'] != null ? fmtDuration((a['duration_ms']! as int) - ((a['silence_end_ms'] as int?) ?? 0) - (a['outro_start_ms']! as int) + ((a['silence_end_ms'] as int?) ?? 0)) : unknown}',
+                  'intro ends ${a['intro_end_ms'] == null ? unknown : fmtDuration(a['intro_end_ms'] as int?)} · '
+                  'outro starts ${a['outro_start_ms'] == null ? unknown : fmtDuration(a['outro_start_ms'] as int?)}',
                 ),
               ),
               kv(
@@ -297,7 +276,7 @@ class _TrackDetailPaneState extends ConsumerState<TrackDetailPane> {
                   style: TextStyle(color: t.warn, fontSize: DjType.small),
                 ),
               Text(
-                "Estimates from ${a['method']} v${a['version']}. They can be wrong (half/double tempo, modal keys) — your values always win. Serato's own beatgrid and BPM are read from the file when it has them, never changed.",
+                "Estimates from ${a['method']}, heard in a 25-second snippet. They can be wrong (half/double tempo, modal keys) — your values always win. Serato's own beatgrid and BPM are read from the file when it has them, never changed.",
                 style: TextStyle(color: t.faint, fontSize: DjType.small),
               ),
             ])
@@ -313,10 +292,10 @@ class _TrackDetailPaneState extends ConsumerState<TrackDetailPane> {
                 alignment: Alignment.centerLeft,
                 child: OutlinedButton.icon(
                   onPressed: () => guard(
-                    () => s.startAnalysis(ids: [widget.id], force: true),
-                    done: 'Analysing in the background…',
+                    () => s.runAnalyse(scope: 'ids', ids: [widget.id]),
+                    done: 'The cloud crew is analysing this track…',
                   ),
-                  icon: const Icon(Icons.speed, size: 16),
+                  icon: const Icon(Icons.cloud_sync_outlined, size: 16),
                   label: const Text('Analyse this track'),
                 ),
               ),
@@ -570,60 +549,4 @@ class _TrackDetailPaneState extends ConsumerState<TrackDetailPane> {
 
 extension on String {
   String ifEmpty(String other) => isEmpty ? other : this;
-}
-
-/// The analysis waveform (0–255 peaks) with cue markers.
-class Waveform extends StatelessWidget {
-  const Waveform({super.key, required this.peaks, this.cues, this.position});
-  final List<int> peaks;
-  final Map<String, Object?>? cues;
-  final double? position;
-  @override
-  Widget build(BuildContext context) => CustomPaint(
-    painter: _WavePainter(peaks, DjTokens.of(context), cues, position),
-    size: Size.infinite,
-  );
-}
-
-class _WavePainter extends CustomPainter {
-  _WavePainter(this.peaks, this.t, this.a, this.position);
-  final List<int> peaks;
-  final DjTokens t;
-  final Map<String, Object?>? a;
-  final double? position;
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (peaks.isEmpty) return;
-    final p = Paint()
-      ..color = t.accent.withValues(alpha: 0.8)
-      ..strokeWidth = 1;
-    final mid = size.height / 2;
-    final step = size.width / peaks.length;
-    for (var i = 0; i < peaks.length; i++) {
-      final h = peaks[i] / 255 * mid;
-      canvas.drawLine(Offset(i * step, mid - h), Offset(i * step, mid + h), p);
-    }
-    final dur = a?['duration_ms'] as int?;
-    if (dur != null && dur > 0) {
-      final cue = Paint()..color = t.warn;
-      for (final c in (a?['cues'] as List?) ?? const []) {
-        final x = ((c as Map)['ms'] as int) / dur * size.width;
-        canvas.drawLine(Offset(x, 0), Offset(x, size.height), cue);
-      }
-    }
-    if (position != null) {
-      final x = position!.clamp(0, 1) * size.width;
-      canvas.drawLine(
-        Offset(x, 0),
-        Offset(x, size.height),
-        Paint()
-          ..color = Colors.white
-          ..strokeWidth = 2,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _WavePainter old) =>
-      old.peaks != peaks || old.position != position;
 }

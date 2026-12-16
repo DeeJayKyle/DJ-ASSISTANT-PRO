@@ -1,11 +1,10 @@
 import 'dart:io';
 
 import 'package:dj_assistant/app/session.dart';
-import 'package:dj_assistant/core/jobs.dart';
 import 'package:dj_assistant/core/scanner.dart';
 import 'package:dj_assistant/online/http_online.dart';
-import 'package:dj_assistant/online/consensus.dart';
 import 'package:dj_assistant/online/online.dart';
+import 'package:dj_assistant/services/cloud/online_metadata_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -13,11 +12,11 @@ import 'package:path/path.dart' as p;
 
 import 'scanner_test.dart' show copyLibrary;
 
-/// Phase 5 network audit: DJ Assistant is local-first. With the settings a new
-/// library starts with, nothing leaves the computer — the only exception is
-/// the update check, which 1.x also had on by default and which sends only
-/// the app version. Every request goes through [HttpOnline], so a counting
-/// HTTP client sees all of them.
+/// Network audit: every online lookup is opt-in. With the settings a new
+/// library starts with, nothing leaves the computer (Gemini included) — the
+/// only exception is the update check, which sends only the app version.
+/// Every metadata request goes through [HttpOnline], so a counting HTTP
+/// client sees all of them.
 void main() {
   late Directory music;
   late AppSession app;
@@ -30,7 +29,7 @@ void main() {
       sent.add(r.url);
       return http.Response('{}', 200);
     });
-    online = HttpOnline(client: client, local: client);
+    online = HttpOnline(client: client);
     music = copyLibrary();
     app = AppSession(
       dbPath: p.join(music.parent.path, 'catalogue.sqlite3'),
@@ -54,29 +53,38 @@ void main() {
     expect(on, ['updates']);
   });
 
-  test('Analyse sends nothing online until an analyser is turned on', () async {
-    final ids = [
-      for (final r in app.cat.db.select('SELECT id FROM tracks'))
-        r['id'] as int,
-    ];
-    expect(ids, isNotEmpty);
-    expect(activeAnalysers(app.cat, app.secrets), isEmpty);
-    await analyseOnline(app.cat, online, app.secrets, ids, LocalProgress());
+  test('lookups send nothing until a service is turned on', () async {
+    final lib = OnlineMetadataService.forCatalogue(
+      app.cat,
+      online,
+      app.secrets,
+    );
+    expect(lib.isEmpty, isTrue);
+    final r = await lib.lookup('Daft Punk', 'Aerodynamic');
+    expect(r.candidates, isEmpty);
     await pumpEventQueue();
     expect(sent, isEmpty);
+    expect(app.gemini, isNull, reason: 'Gemini is off until switched on');
   });
 
   test('turning a service on is what allows its requests', () async {
     app.settings.setService('musicbrainz', true);
-    final ids = [
-      for (final r in app.cat.db.select(
-        'SELECT id FROM tracks WHERE artist IS NOT NULL AND title IS NOT NULL LIMIT 1',
-      ))
-        r['id'] as int,
-    ];
-    await analyseOnline(app.cat, online, app.secrets, ids, LocalProgress());
-    expect(ids, isNotEmpty);
+    final lib = OnlineMetadataService.forCatalogue(
+      app.cat,
+      online,
+      app.secrets,
+    );
+    await lib.lookup('Daft Punk', 'Aerodynamic');
     expect(sent, isNotEmpty);
     expect(sent.every((u) => u.host == 'musicbrainz.org'), isTrue);
+  });
+
+  test('Gemini needs both its switch and a key', () {
+    app.settings.setService('gemini', true);
+    expect(app.gemini, isNull);
+    app.settings.setSecret('gemini', 'AIzaTestKey123');
+    expect(app.gemini, isNotNull);
+    app.settings.setService('gemini', false);
+    expect(app.gemini, isNull);
   });
 }
