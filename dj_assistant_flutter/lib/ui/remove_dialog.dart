@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/undo.dart';
 import 'format.dart';
 import 'state.dart';
 import 'widgets.dart';
@@ -25,10 +26,21 @@ Future<bool> showRemoveDialog(
     danger: true,
   );
   if (!ok) return false;
+  final snap = await guard(() => RemovalSnapshot.take(s.cat, ids));
+  if (snap == null) return false;
   final r = await guard(() {
     final n = s.removal.removeFromLibrary(ids);
     return 'Removed ${plural(n, 'song')} from the library. The files are untouched.';
   }, bump: ref);
-  if (r != null) toast(r);
+  if (r != null) {
+    toast(
+      r,
+      undo: () => guard(
+        snap.restore,
+        done: 'Brought back, with their crates, ratings and analysis.',
+        bump: ref,
+      ),
+    );
+  }
   return r != null;
 }

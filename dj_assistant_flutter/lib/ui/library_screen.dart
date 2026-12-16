@@ -8,6 +8,7 @@ import '../core/crates.dart';
 import '../core/library.dart';
 import '../core/library_edit.dart';
 import '../core/rules.dart';
+import '../core/undo.dart';
 import 'format.dart';
 import 'rules_ui.dart';
 import 'analyse_screen.dart' show startOnlineAnalysis;
@@ -344,6 +345,36 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   void initState() {
     super.initState();
     _search.text = _scoped ? '' : ref.read(libraryQueryProvider).text;
+    if (!_scoped) _loadQuick();
+  }
+
+  /// Genre, Decade, Format and Quality picks are remembered with the rest of
+  /// the Library's view (not in a crate's or folder's own view).
+  void _setQuick(String k, QuickOption? o) {
+    setState(() => _quick[k] = o);
+    _saveQuick();
+  }
+
+  void _saveQuick() {
+    if (_scoped) return;
+    setUiPref(ref.read(sessionProvider), 'library_quick', {
+      for (final e in _quick.entries)
+        if (e.value case final o?) e.key: {'label': o.label, 'node': o.node},
+    });
+  }
+
+  void _loadQuick() {
+    final m = uiPref(ref.read(sessionProvider), 'library_quick');
+    if (m is! Map) return;
+    for (final e in m.entries) {
+      final v = e.value;
+      if (v is Map && v['label'] is String && v['node'] is Map) {
+        _quick['${e.key}'] = QuickOption(
+          v['label'] as String,
+          (v['node'] as Map).cast<String, Object?>(),
+        );
+      }
+    }
   }
 
   LibraryQuery _effective(LibraryQuery base) {
@@ -591,6 +622,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                       TextButton(
                         onPressed: () => setState(() {
                           _quick.clear();
+                          _saveQuick();
                           setQ(base.copyWith(clearFilters: true));
                         }),
                         child: const Text('Clear all'),
@@ -858,13 +890,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       menuChildren: [
         if (active != null)
           MenuItemButton(
-            onPressed: () => setState(() => _quick[facet] = null),
+            onPressed: () => _setQuick(facet, null),
             child: const Text('Any'),
           ),
         for (final (v, n) in s.library.facet(facet))
           MenuItemButton(
-            onPressed: () => setState(
-              () => _quick[facet] = QuickOption(
+            onPressed: () => _setQuick(
+              facet,
+              QuickOption(
                 facet == 'decade' ? '${v}s' : v,
                 facet == 'decade'
                     ? cond('decade', 'eq', int.tryParse(v))
@@ -889,12 +922,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       menuChildren: [
         if (active != null)
           MenuItemButton(
-            onPressed: () => setState(() => _quick[k] = null),
+            onPressed: () => _setQuick(k, null),
             child: const Text('Any'),
           ),
         for (final o in opts)
           MenuItemButton(
-            onPressed: () => setState(() => _quick[k] = o),
+            onPressed: () => _setQuick(k, o),
             child: Text(o.label),
           ),
       ],
@@ -951,14 +984,18 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               menuChildren: [
                 for (var n = 10; n >= 1; n--)
                   MenuItemButton(
-                    onPressed: () => act(
+                    onPressed: () => undoable(
+                      ref,
+                      () => EnergySnapshot.take(s.library, ids),
                       () => s.library.updateUserFields(ids, {'energy': n}),
                       'Energy set to $n.',
                     ),
                     child: Text('$n'),
                   ),
                 MenuItemButton(
-                  onPressed: () => act(
+                  onPressed: () => undoable(
+                    ref,
+                    () => EnergySnapshot.take(s.library, ids),
                     () => s.library.updateUserFields(ids, {'energy': null}),
                     'Energy cleared.',
                   ),
@@ -975,7 +1012,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                   ok: 'Add',
                 );
                 if (tag != null && tag.trim().isNotEmpty) {
-                  act(
+                  await undoable(
+                    ref,
+                    () => TagSnapshot.take(s.library, ids, tag.trim()),
                     () => s.library.setTags(ids, add: [tag.trim()]),
                     'Tagged ${plural(ids.length, 'track')}.',
                   );
@@ -985,7 +1024,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             ),
             if (crate != null)
               OutlinedButton(
-                onPressed: () => act(
+                onPressed: () => undoable(
+                  ref,
+                  () => CrateRowsSnapshot.take(s.cat, crate.id, ids),
                   () {
                     s.crates.removeTracks(crate.id, ids);
                     setState(selected.clear);

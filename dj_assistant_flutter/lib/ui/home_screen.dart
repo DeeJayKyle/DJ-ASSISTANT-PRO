@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/crate_tree.dart';
+import '../core/file_sync.dart';
 import '../core/serato_sync.dart';
 import 'format.dart';
 import 'hubs.dart';
@@ -64,7 +65,67 @@ class HomeScreen extends ConsumerWidget {
     final templates = savedTreeTemplates(s.cat);
     final settingsHub = hubs[2];
 
+    // Everything that waits for the DJ, in one place (before a gig).
+    final pending = ref.watch(pendingSuggestionsProvider);
+    final missing = stats['missing'] ?? 0, unreadable = stats['errors'] ?? 0;
+    final unwritten = fileSyncQueued(s.cat);
+    final needs = <BentoLink>[
+      if (pending > 0)
+        BentoLink(
+          '${plural(pending, 'change')} to review',
+          () => nav.go('suggestions'),
+          hint: 'Suggestions waiting for Accept or Reject',
+          icon: Icons.history,
+        ),
+      if (missing > 0)
+        BentoLink(
+          plural(missing, 'missing file'),
+          () => nav.go('health'),
+          hint: 'Tracks whose files are gone or on an unplugged drive',
+          icon: Icons.link_off,
+        ),
+      if (unreadable > 0)
+        BentoLink(
+          plural(unreadable, 'unreadable file'),
+          () => nav.go('health'),
+          hint: 'Files the last scan could not read',
+          icon: Icons.error_outline,
+        ),
+      if (unwritten > 0)
+        BentoLink(
+          '${plural(unwritten, 'track')} waiting to be written',
+          () => nav.go('settings'),
+          hint: 'Changes not yet written into the music files',
+          icon: Icons.edit_note,
+        ),
+      if (waiting > 0)
+        BentoLink(
+          '${plural(waiting, 'track')} waiting for Serato to close',
+          () => nav.go('backups'),
+          hint: 'Serato must be closed before its library can be updated',
+          icon: Icons.album_outlined,
+        ),
+    ];
+    final needCount = pending + missing + unreadable + unwritten + waiting;
+
     final tiles = <BentoTile>[
+      BentoTile(
+        span: 4,
+        color: needCount > 0 ? t.warn : t.ok,
+        icon: needCount > 0
+            ? Icons.notifications_active_outlined
+            : Icons.check_circle_outline,
+        title: 'Needs you',
+        hint:
+            'Changes to review, missing files and writes that are waiting. '
+            'Each line opens its page.',
+        onOpen: () => needs.isEmpty ? nav.go('library') : needs.first.go(),
+        value: fmtNumber(needCount),
+        caption: needCount == 0
+            ? 'Nothing is waiting. Your library is ready to play.'
+            : 'Worth clearing before your next gig.',
+        links: needs,
+      ),
       BentoTile(
         span: 2,
         color: cr.color(context),

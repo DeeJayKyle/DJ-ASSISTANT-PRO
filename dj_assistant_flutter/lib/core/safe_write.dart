@@ -225,11 +225,11 @@ class SafeWriteService {
         'The file changed since the preview. Nothing was written; preview again.',
       );
     }
-    // 4. a verified backup, only when the DJ asked for backups (Settings →
-    // Changes to music files). By default the original is changed in place
-    // with no copy kept; undo writes the previous values back instead.
+    // 4. a verified backup, on by default (Settings → Changes to music
+    // files). With backups turned off the original is changed in place with
+    // no copy kept; undo writes the previous values back instead.
     String? backup;
-    if (cat.getSetting('write_backups') == '1') {
+    if ((cat.getSetting('write_backups') ?? '1') == '1') {
       final day = nowMs() ~/ 86400000;
       final dir = Directory(p.join(dataDir, 'backups', '$day'))
         ..createSync(recursive: true);
