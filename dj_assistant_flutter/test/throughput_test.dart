@@ -8,7 +8,9 @@ void main() {
     final l = AdaptiveLimiter(
       start: 4,
       max: 10,
-      cooldown: const Duration(milliseconds: 1),
+      // long enough that the second busy answer below is in the same spell,
+      // however slow the machine
+      cooldown: const Duration(minutes: 1),
     );
     for (var i = 0; i < 100; i++) {
       await l.run(() async => i);
