@@ -59,6 +59,19 @@ const _providers = [
     'Album, release date, label, genre and sometimes BPM. Free, no key.',
   ),
   _Provider(
+    'itunes',
+    'Apple iTunes',
+    'Official title and artist spelling, album, year, genre and cover art. '
+        'Free, no key (about 20 lookups a minute, so asked only when needed).',
+  ),
+  _Provider(
+    'discogs',
+    'Discogs',
+    'Release, year, label and detailed styles (Deep House, Afro House…) '
+        'plus cover art. Free personal token.',
+    key: 'Discogs personal access token (discogs.com → Settings → Developers)',
+  ),
+  _Provider(
     'getsongbpm',
     'GetSongBPM',
     'BPM and musical / Camelot key. Free key.',

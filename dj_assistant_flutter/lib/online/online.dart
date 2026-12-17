@@ -5,6 +5,8 @@
 /// matching service on in Settings. Tests use fakes.
 library;
 
+import 'dart:typed_data';
+
 class OnlineException implements Exception {
   OnlineException(this.message);
   final String message;
@@ -47,9 +49,13 @@ class CatalogMatch {
     this.label,
     this.isrc,
     this.key,
+    this.artworkUrl,
   });
   final String source, title, artist;
   String? album, releaseDate, label, isrc;
+
+  /// A cover image of the release (Deezer, iTunes, Discogs), when known.
+  String? artworkUrl;
 
   /// Musical key in any notation ("Am", "8A", "1m").
   String? key;
@@ -73,6 +79,23 @@ abstract class Online {
   /// The free Deezer catalogue (no key).
   Future<List<CatalogMatch>> deezerLookup(String artist, String title) async =>
       _na('music catalogue lookups');
+
+  /// Apple's iTunes catalogue (no key): canonical title and artist, album,
+  /// year, genre and a cover image. Ideas from CrateMate (MIT).
+  Future<List<CatalogMatch>> itunesLookup(String artist, String title) async =>
+      _na('iTunes lookups');
+
+  /// Discogs (free personal token): release, year, label, genre and style
+  /// (the detailed electronic sub-genres) and a cover image.
+  Future<List<CatalogMatch>> discogsLookup(
+    String token,
+    String artist,
+    String title,
+  ) async => _na('Discogs lookups');
+
+  /// The bytes at [url] (cover images), at most [maxBytes].
+  Future<Uint8List> fetchBytes(String url, {int maxBytes = 4 << 20}) async =>
+      _na('downloads');
 
   /// GetSongBPM (free key): tempo and key.
   Future<List<CatalogMatch>> getSongBpmLookup(
@@ -208,6 +231,20 @@ const onlineServices = <ServiceInfo>[
     'The artist and title text of tracks being looked up. Never audio, file paths or listening history. Needs a free Last.fm API key (last.fm/api/account/create).',
   ),
   ServiceInfo(
+    'itunes',
+    'Apple iTunes catalogue',
+    'The official spelling of title and artist, album, year, genre and a cover '
+        'image from Apple\'s catalogue (no key needed).',
+    'The artist and title text of tracks being looked up. Never audio, file paths or listening history.',
+  ),
+  ServiceInfo(
+    'discogs',
+    'Discogs',
+    'Release, year, label, genre and style (detailed electronic sub-genres) '
+        'and a cover image from Discogs.',
+    'The artist and title text of tracks being looked up. Never audio, file paths or listening history. Needs a free Discogs personal access token (discogs.com → Settings → Developers).',
+  ),
+  ServiceInfo(
     'spotify',
     'Spotify playlists',
     'Reads the song list of a Spotify playlist or album link you paste, so '
@@ -235,4 +272,11 @@ const onlineServices = <ServiceInfo>[
 ];
 
 /// Services that need a key, and the credential each is saved under.
-const keyedServices = {'gemini', 'getsongbpm', 'lastfm', 'spotify', 'youtube'};
+const keyedServices = {
+  'gemini',
+  'discogs',
+  'getsongbpm',
+  'lastfm',
+  'spotify',
+  'youtube',
+};

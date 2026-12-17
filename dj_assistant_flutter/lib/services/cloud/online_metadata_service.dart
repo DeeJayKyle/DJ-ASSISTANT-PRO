@@ -22,10 +22,14 @@ class MetadataCandidate {
     this.camelotKey,
     this.durationMs,
     this.isrc,
+    this.artworkUrl,
   });
 
   final String provider, title, artist;
   final String? album, label, camelotKey, isrc;
+
+  /// A cover image of this release, when the service has one.
+  final String? artworkUrl;
   final int? year, durationMs;
   final List<String> genres;
   final double? bpm;
@@ -42,6 +46,7 @@ class MetadataCandidate {
     'camelot_key': ?camelotKey,
     'duration_sec': ?(durationMs == null ? null : (durationMs! / 1000).round()),
     'isrc': ?isrc,
+    'artwork_url': ?artworkUrl,
   };
 
   static MetadataCandidate? fromJson(Object? j) {
@@ -61,6 +66,7 @@ class MetadataCandidate {
       camelotKey: j['camelot_key'] as String?,
       durationMs: d is num ? (d * 1000).round() : null,
       isrc: j['isrc'] as String?,
+      artworkUrl: j['artwork_url'] as String?,
     );
   }
 
@@ -82,6 +88,7 @@ class MetadataCandidate {
     camelotKey: m.key == null ? null : camelotOf(m.key!),
     durationMs: m.durationMs,
     isrc: m.isrc,
+    artworkUrl: m.artworkUrl,
   );
 
   static MetadataCandidate fromMusicBrainz(MbRecording r) => MetadataCandidate(
@@ -98,7 +105,14 @@ class MetadataCandidate {
 }
 
 /// The services that answer track lookups, in the order they are listed.
-const metadataProviders = ['musicbrainz', 'deezer', 'getsongbpm', 'lastfm'];
+const metadataProviders = [
+  'musicbrainz',
+  'deezer',
+  'itunes',
+  'discogs',
+  'getsongbpm',
+  'lastfm',
+];
 
 /// Result of asking every enabled provider about one track.
 class LookupResult {
@@ -263,6 +277,18 @@ class OnlineMetadataService {
             case final m?)
           MetadataCandidate.fromCatalog(m),
       ],
+      'itunes' => [
+        for (final m in await withBackoff(
+          () => online.itunesLookup(artist, title),
+        ))
+          MetadataCandidate.fromCatalog(m),
+      ],
+      'discogs' => [
+        for (final m in await withBackoff(
+          () => online.discogsLookup(key, artist, title),
+        ))
+          MetadataCandidate.fromCatalog(m),
+      ],
       _ => const [],
     };
   }
@@ -271,8 +297,9 @@ class OnlineMetadataService {
   ///
   /// With [whenNeeded] on, the fast services (Deezer, Last.fm) are asked
   /// first and together; GetSongBPM only when the track still lacks a BPM or
-  /// key ([needBpmKey]); MusicBrainz only when the others leave year, album
-  /// or label open or disagree. Answers are kept in [cache].
+  /// key ([needBpmKey]); iTunes and Discogs, then MusicBrainz, only when the
+  /// others leave year, album or label open or disagree. Answers are kept in
+  /// [cache].
   Future<LookupResult> lookup(
     String artist,
     String title, {
@@ -310,6 +337,17 @@ class OnlineMetadataService {
         for (final l in await Future.wait([for (final p in first) ask(p)]))
           ...l,
       ];
+      // the slower catalogues only when the fast ones left something open:
+      // iTunes (about 20 a minute) and Discogs together, then MusicBrainz
+      final second = [
+        for (final p in const ['itunes', 'discogs'])
+          if (enabled.contains(p)) p,
+      ];
+      if (second.isNotEmpty && !settledWithoutMusicBrainz(out)) {
+        for (final l in await Future.wait([for (final p in second) ask(p)])) {
+          out.addAll(l);
+        }
+      }
       if (enabled.contains('musicbrainz') && !settledWithoutMusicBrainz(out)) {
         out.addAll(await ask('musicbrainz'));
       }

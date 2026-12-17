@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
@@ -180,6 +181,98 @@ class HttpOnline extends Online {
   @override
   Future<List<CatalogMatch>> deezerLookup(String artist, String title) =>
       deezer(artist, title);
+
+  @override
+  Future<List<CatalogMatch>> itunesLookup(String artist, String title) async {
+    // Apple asks for about 20 searches a minute.
+    await throttle('itunes', const Duration(milliseconds: 3100));
+    final v = await getJson('https://itunes.apple.com/search', {
+      'term': '${artist.replaceFirst(RegExp(r'\s*\([^)]+\)\s*$'), '')} $title'
+          .trim(),
+      'media': 'music',
+      'entity': 'song',
+      'limit': '10',
+    });
+    final wantT = baseTitle(title), wantA = baseArtist(artist);
+    final hits = parseItunes(v).where((m) {
+      final a = baseArtist(m.artist);
+      return baseTitle(m.title) == wantT &&
+          (a == wantA || a.contains(wantA) || wantA.contains(a));
+    }).toList();
+    // the original release before compilations
+    hits.sort((x, y) => (x.album == null ? 1 : 0) - (y.album == null ? 1 : 0));
+    return hits.take(2).toList();
+  }
+
+  @override
+  Future<List<CatalogMatch>> discogsLookup(
+    String token,
+    String artist,
+    String title,
+  ) async {
+    // 60 requests a minute with a token.
+    await throttle('discogs', const Duration(milliseconds: 1100));
+    final r = await _send(
+      () => web.get(
+        _uri('https://api.discogs.com/database/search', {
+          'type': 'release',
+          'artist': artist,
+          'track': title,
+          'per_page': '5',
+        }),
+        headers: {
+          'Accept': 'application/json',
+          'Authorization': 'Discogs token=$token',
+        },
+      ),
+      prefix: 'Discogs',
+    );
+    if (r.statusCode == 401 || r.statusCode == 403) {
+      throw OnlineException(
+        'Discogs rejected the token. Check it on the Analyse page.',
+      );
+    }
+    if (r.statusCode == 429) {
+      throw OnlineException('Discogs: too many requests, try again later');
+    }
+    if (r.statusCode >= 400) {
+      throw OnlineException('Discogs error (HTTP ${r.statusCode})');
+    }
+    final wantA = baseArtist(artist);
+    return parseDiscogs(_json(r), artist, title)
+        .where((m) {
+          final a = baseArtist(m.artist);
+          return a == wantA || a.contains(wantA) || wantA.contains(a);
+        })
+        .take(2)
+        .toList();
+  }
+
+  @override
+  Future<Uint8List> fetchBytes(String url, {int maxBytes = 4 << 20}) async {
+    final u = Uri.tryParse(url);
+    if (u == null || u.scheme != 'https') {
+      throw OnlineException('only https images are fetched');
+    }
+    final req = http.Request('GET', u);
+    final http.StreamedResponse res;
+    try {
+      res = await web.send(req).timeout(const Duration(seconds: 20));
+    } on Exception catch (e) {
+      throw OnlineException('download failed: $e');
+    }
+    if (res.statusCode >= 400) {
+      throw OnlineException('download failed (HTTP ${res.statusCode})');
+    }
+    final out = BytesBuilder(copy: false);
+    await for (final chunk in res.stream.timeout(const Duration(seconds: 30))) {
+      out.add(chunk);
+      if (out.length > maxBytes) {
+        throw OnlineException('the image is too large');
+      }
+    }
+    return out.takeBytes();
+  }
 
   @override
   Future<List<CatalogMatch>> getSongBpmLookup(
