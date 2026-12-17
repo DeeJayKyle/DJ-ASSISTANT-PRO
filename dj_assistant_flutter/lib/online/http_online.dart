@@ -273,6 +273,211 @@ class HttpOnline extends Online {
     }),
   );
 
+  String? _spotifyToken;
+  DateTime _spotifyTokenUntil = DateTime.fromMillisecondsSinceEpoch(0);
+  String? _spotifyTokenFor;
+
+  /// An app token (client credentials flow), reused until it expires.
+  Future<String> _spotifyAuth(String credentials) async {
+    if (_spotifyToken != null &&
+        _spotifyTokenFor == credentials &&
+        DateTime.now().isBefore(_spotifyTokenUntil)) {
+      return _spotifyToken!;
+    }
+    final i = credentials.indexOf(':');
+    if (i <= 0 || i == credentials.length - 1) {
+      throw OnlineException(
+        'Spotify needs "Client ID:Client secret" from your app at '
+        'developer.spotify.com.',
+      );
+    }
+    final r = await _send(
+      () => web.post(
+        Uri.parse('https://accounts.spotify.com/api/token'),
+        headers: {
+          'Authorization': 'Basic ${base64.encode(utf8.encode(credentials))}',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: 'grant_type=client_credentials',
+      ),
+      prefix: 'Spotify',
+    );
+    final v = _json(r);
+    if (r.statusCode == 400 || r.statusCode == 401) {
+      throw OnlineException(
+        'Spotify rejected the app credentials. Check them on the Discovery page.',
+      );
+    }
+    final token = str(at(v, 'access_token'));
+    if (r.statusCode >= 400 || token == null) {
+      throw OnlineException('Spotify sign-in failed (HTTP ${r.statusCode})');
+    }
+    final secs = integer(at(v, 'expires_in')) ?? 3600;
+    _spotifyToken = token;
+    _spotifyTokenFor = credentials;
+    _spotifyTokenUntil = DateTime.now().add(Duration(seconds: secs - 60));
+    return token;
+  }
+
+  Future<Object?> _spotifyGet(String token, String url) async {
+    await throttle('spotify', const Duration(milliseconds: 120));
+    final r = await _send(
+      () => web.get(
+        Uri.parse(url),
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Accept': 'application/json',
+        },
+      ),
+      prefix: 'Spotify',
+    );
+    final v = _json(r);
+    if (r.statusCode == 404) {
+      throw OnlineException(
+        'Spotify could not find that playlist or album. Private playlists '
+        'and some playlists made by Spotify itself cannot be read by apps; '
+        'make a copy of it in your own account, or export it as CSV.',
+      );
+    }
+    if (r.statusCode == 429) {
+      throw OnlineException('Spotify: too many requests, try again later');
+    }
+    if (r.statusCode >= 400) {
+      throw OnlineException(
+        'Spotify: ${str(at(v, 'error/message')) ?? 'error'} (HTTP ${r.statusCode})',
+      );
+    }
+    return v;
+  }
+
+  @override
+  Future<RemotePlaylist> spotifyPlaylist(
+    String credentials,
+    String kind,
+    String id,
+  ) async {
+    final token = await _spotifyAuth(credentials);
+    const api = 'https://api.spotify.com/v1';
+    final out = <RemoteTrack>[];
+    RemoteTrack? track(Object? t, {String? album}) {
+      final name = str(at(t, 'name'));
+      if (name == null) return null;
+      return RemoteTrack(
+        title: name,
+        artist: [for (final a in list(at(t, 'artists'))) ?str(at(a, 'name'))]
+            .join(', '),
+        album: album ?? str(at(t, 'album/name')),
+        durationMs: integer(at(t, 'duration_ms')),
+        isrc: str(at(t, 'external_ids/isrc')),
+      );
+    }
+
+    if (kind == 'album') {
+      final a = await _spotifyGet(token, '$api/albums/$id');
+      final name = str(at(a, 'name')) ?? 'Spotify album';
+      Object? page = at(a, 'tracks');
+      while (page != null) {
+        for (final t in list(at(page, 'items'))) {
+          if (track(t, album: name) case final x?) out.add(x);
+        }
+        final next = str(at(page, 'next'));
+        page = next == null || out.length >= 2000
+            ? null
+            : await _spotifyGet(token, next);
+      }
+      return RemotePlaylist(name, out);
+    }
+    final pl = await _spotifyGet(token, '$api/playlists/$id?fields=name');
+    final name = str(at(pl, 'name')) ?? 'Spotify playlist';
+    String? next =
+        '$api/playlists/$id/tracks?limit=100&fields='
+        'items(track(name,duration_ms,artists(name),album(name),external_ids(isrc))),next';
+    while (next != null && out.length < 5000) {
+      final page = await _spotifyGet(token, next);
+      for (final it in list(at(page, 'items'))) {
+        if (track(at(it, 'track')) case final x?) out.add(x);
+      }
+      next = str(at(page, 'next'));
+    }
+    return RemotePlaylist(name, out);
+  }
+
+  Future<Object?> _youtubeGet(Map<String, String> q, String apiKey) async {
+    await throttle('youtube', const Duration(milliseconds: 100));
+    final r = await _send(
+      () => web.get(
+        _uri('https://www.googleapis.com/youtube/v3/${q.remove('_')}', {
+          ...q,
+          'key': apiKey,
+        }),
+        headers: {'Accept': 'application/json'},
+      ),
+      prefix: 'YouTube',
+    );
+    final v = _json(r);
+    if (r.statusCode == 400 || r.statusCode == 403) {
+      final reason = str(at(v, 'error/message')) ?? 'request refused';
+      throw OnlineException(
+        reason.contains('quota')
+            ? 'YouTube: the API key\'s daily quota is used up; try tomorrow'
+            : 'YouTube refused the request: $reason. Check the API key on the '
+                  'Discovery page.',
+      );
+    }
+    if (r.statusCode == 404) {
+      throw OnlineException(
+        'YouTube could not find that playlist (private playlists cannot be read).',
+      );
+    }
+    if (r.statusCode >= 400) {
+      throw OnlineException('YouTube error (HTTP ${r.statusCode})');
+    }
+    return v;
+  }
+
+  @override
+  Future<RemotePlaylist> youtubePlaylist(String apiKey, String id) async {
+    final pl = await _youtubeGet({
+      '_': 'playlists',
+      'part': 'snippet',
+      'id': id,
+    }, apiKey);
+    final first = list(at(pl, 'items')).firstOrNull;
+    if (first == null) {
+      throw OnlineException(
+        'YouTube could not find that playlist (private playlists cannot be read).',
+      );
+    }
+    final name = str(at(first, 'snippet/title')) ?? 'YouTube playlist';
+    final out = <RemoteTrack>[];
+    String? token;
+    do {
+      final page = await _youtubeGet({
+        '_': 'playlistItems',
+        'part': 'snippet',
+        'maxResults': '50',
+        'playlistId': id,
+        'pageToken': ?token,
+      }, apiKey);
+      for (final it in list(at(page, 'items'))) {
+        final title = str(at(it, 'snippet/title'));
+        if (title == null ||
+            title == 'Deleted video' ||
+            title == 'Private video') {
+          continue;
+        }
+        out.add(
+          RemoteTrack(
+            title: title,
+            channel: str(at(it, 'snippet/videoOwnerChannelTitle')),
+          ),
+        );
+      }
+      token = str(at(page, 'nextPageToken'));
+    } while (token != null && out.length < 5000);
+    return RemotePlaylist(name, out);
+  }
+
   @override
   Future<void> download(
     String url,
