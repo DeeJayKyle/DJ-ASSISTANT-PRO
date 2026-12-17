@@ -405,8 +405,10 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
     final providers = Panel(
       title: 'Metadata services',
       subtitle:
-          'Ground truth for the Judge. Each is asked about every track at '
-          'once, at its own fair-use speed. Only artist and title are sent.',
+          'Ground truth for the Judge, asked while Gemini listens, each at '
+          'its own fair-use speed. MusicBrainz and GetSongBPM are asked only '
+          'when the others leave something open, and answers are remembered '
+          'between runs. Only artist and title are sent.',
       child: Column(
         children: [
           for (final a in _providers)

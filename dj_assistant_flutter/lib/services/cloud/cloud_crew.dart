@@ -6,6 +6,7 @@ import 'dart:isolate';
 import 'package:path/path.dart' as p;
 
 import '../../core/analysis_store.dart';
+import '../../core/autopilot.dart';
 import '../../core/audio_sha.dart';
 import '../../core/catalogue.dart';
 import '../../core/cloud_cache.dart';
@@ -283,6 +284,8 @@ JobBody cloudCrewJob(
     ctx.message = '[1/4] Scout: reading names and Serato\'s analysis…';
     final named = fillFromNames(cat, ids);
     if (named > 0) steps.add('$named field(s) filled from file names');
+    final fixed = autopilotLocalFixes(cat);
+    if (fixed > 0) steps.add('Autopilot fixed $fixed empty field(s) offline');
     if (await ctx.checkpoint()) return;
     final (fromSerato, _) = syncSeratoAnalysis(cat, plan.seratoDirs, ids: ids);
     if (fromSerato > 0) steps.add('Serato BPM/key for $fromSerato track(s)');

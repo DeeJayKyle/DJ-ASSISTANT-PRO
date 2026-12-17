@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:dj_assistant/services/cloud/throughput.dart';
 import 'package:flutter_test/flutter_test.dart';
 

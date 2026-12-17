@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../online/online.dart';
+import 'autopilot.dart';
 import 'autoprep.dart';
 import 'catalogue.dart';
 import 'cloud_cache.dart';
@@ -47,7 +48,10 @@ class SettingsService {
       'privacy_acknowledged': _flag('privacy_acknowledged', false),
       'sync_to_files': _flag('sync_to_files', true),
       'write_backups': _flag('write_backups', true),
-      'watch_enabled': _flag('watch_enabled', false),
+      'watch_enabled': _flag('watch_enabled', autopilotOn(cat)),
+      'autopilot': autopilotOn(cat),
+      'librarian_when_needed': _flag('librarian_when_needed', true),
+      'playlist_to_serato': _flag('playlist_to_serato', true),
       'auto_update': _flag('auto_update', true),
       'auto_install_update': _flag('auto_install_update', true),
       'surface': cat.getSetting('surface') ?? 'glass',
@@ -79,6 +83,9 @@ class SettingsService {
     'energy_to_comment',
     'watch_enabled',
     'cloud_embeddings',
+    'autopilot',
+    'librarian_when_needed',
+    'playlist_to_serato',
   };
 
   void set(String key, Object? value) {

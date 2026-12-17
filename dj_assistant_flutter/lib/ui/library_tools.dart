@@ -828,6 +828,41 @@ class _SuggestionsScreenState extends ConsumerState<SuggestionsScreen> {
               ),
             ],
           ),
+          if (status == 'pending')
+            for (final g in s.suggestions.pendingGroups())
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.layers_outlined, color: t.accent),
+                title: Text(
+                  '${g.field} → ${g.value} · ${fmtNumber(g.count)} tracks',
+                ),
+                subtitle: Text(
+                  '${g.source} · ${(g.minConfidence * 100).round()}'
+                  '${g.maxConfidence > g.minConfidence ? '–${(g.maxConfidence * 100).round()}' : ''}% sure',
+                ),
+                trailing: Wrap(
+                  spacing: 8,
+                  children: [
+                    FilledButton.tonal(
+                      onPressed: () => _batch(
+                        'Approved',
+                        () =>
+                            s.suggestions.acceptMany(s.suggestions.groupIds(g)),
+                      ),
+                      child: const Text('Approve all'),
+                    ),
+                    TextButton(
+                      onPressed: () => _batch(
+                        'Rejected',
+                        () =>
+                            s.suggestions.rejectMany(s.suggestions.groupIds(g)),
+                      ),
+                      child: const Text('Reject all'),
+                    ),
+                  ],
+                ),
+              ),
           const SizedBox(height: 10),
           if (list.isNotEmpty)
             Wrap(
