@@ -24,6 +24,7 @@ import 'cover_art.dart';
 import 'gemini_cloud_service.dart';
 import 'online_metadata_service.dart';
 import 'throughput.dart';
+import 'transcode_check.dart';
 
 /// The four stages of the Cloud Analysis crew, in order.
 const crewStages = [
@@ -252,6 +253,7 @@ JobBody cloudCrewJob(
   required Secrets Function() makeSecrets,
   GeminiCloud Function(String apiKey)? makeGemini,
   SnippetSource Function()? makeSnippets,
+  PcmDecoder Function()? makeDecoder,
 }) => (ctx) async {
   final cat = Catalogue.open(plan.dbPath);
   final steps = <String>[];
@@ -683,6 +685,27 @@ JobBody cloudCrewJob(
         ctx.message = '[4/4] Clerk: adding cover art…';
         final art = await addMissingCovers(cat, lib.online, writer, due);
         if (art.summary.isNotEmpty) steps.add(art.summary);
+      }
+    }
+    // fake-bitrate check of the new songs (reads only)
+    // (skipped quietly without ffmpeg; the button says why)
+    if (autoTranscodeCheckOn(cat) &&
+        !ctx.cancelled &&
+        (makeDecoder != null || AudioSnippetService.locateFfmpeg() != null)) {
+      final due = transcodeDue(cat, ids);
+      if (due.isNotEmpty) {
+        ctx.message =
+            '[4/4] Clerk: checking ${due.length} file(s) for fake bitrates…';
+        try {
+          final t = await runTranscodeCheck(
+            cat,
+            due,
+            decode: makeDecoder?.call(),
+          );
+          if (t.summary.isNotEmpty) steps.add(t.summary);
+        } on SnippetException catch (e) {
+          note(e);
+        }
       }
     }
     if (seratoSyncQueued(cat) > 0) {

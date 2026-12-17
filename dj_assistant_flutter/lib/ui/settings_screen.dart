@@ -132,6 +132,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   sub: 'Songs whose files have no picture get the release cover found by the online analysers (Deezer, Apple, Discogs). A picture already in a file is never replaced. Needs writing to music files to be on.',
                 ),
                 sw(
+                  'auto_transcode_check',
+                  'Check new songs for fake bitrates',
+                  sub: 'Listens for files sold as 320 kbps or lossless that were made from a smaller MP3 (their sound stops near 16 kHz). Findings appear under Health; files are only read.',
+                ),
+                sw(
                   'auto_prep',
                   'Analyse new songs automatically',
                   sub: 'After every scan, new songs get their artist and title from the file name if missing, BPM and key from Serato, then genre, year, album and label from the online analysers (majority wins), written into the files.',

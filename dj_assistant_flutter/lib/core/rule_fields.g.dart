@@ -34,6 +34,7 @@ const ruleFields = <RuleField>[
   RuleField('extension', 'File extension', 'enum'),
   RuleField('quality', 'Quality', 'enum'),
   RuleField('bitrate', 'Bitrate (kbps)', 'number'),
+  RuleField('transcode', 'Fake-bitrate check', 'enum'),
   RuleField('lossless', 'Lossless', 'bool'),
   RuleField('media', 'Media (audio / video)', 'enum'),
   RuleField('video_codec', 'Video codec', 'text'),

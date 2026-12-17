@@ -116,6 +116,20 @@ List<(String, String, String, Map<String, Object?>, bool)> healthCategories(
     false,
   ),
   (
+    'transcoded',
+    'Possibly fake quality (upscaled)',
+    'Files sold or tagged as high quality whose sound stops near the cut-off of a smaller MP3 (checked by the fake-bitrate check: Analysis → Check for fake bitrates). Evidence, not proof: some masters roll off the top on purpose. Look for a better copy.',
+    {
+      'match': 'any',
+      'rules': [
+        _cond('transcode', 'equals', 'likely_fake'),
+        _cond('transcode', 'equals', 'suspect'),
+      ],
+      'exclude': const [],
+    },
+    false,
+  ),
+  (
     'unknown_bitrate',
     'Unknown quality',
     'Bitrate or codec could not be determined. Not flagged as low quality.',

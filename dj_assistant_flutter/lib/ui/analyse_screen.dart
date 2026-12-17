@@ -245,6 +245,20 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
               label: const Text('Add missing cover art'),
             ),
           ),
+          Tooltip(
+            message: 'Finds files sold as 320 kbps or lossless that were made from a smaller MP3. Files are only read; findings appear under Health.',
+            child: OutlinedButton.icon(
+              onPressed: s.jobs.running('transcode_check')
+                  ? null
+                  : () => guard(
+                      s.startTranscodeCheck,
+                      done: 'Checking for fake bitrates in the background…',
+                      bump: ref,
+                    ),
+              icon: const Icon(Icons.graphic_eq),
+              label: const Text('Check for fake bitrates'),
+            ),
+          ),
           if (live) ...[
             OutlinedButton.icon(
               onPressed: () => s.jobs.pause('online', !paused),

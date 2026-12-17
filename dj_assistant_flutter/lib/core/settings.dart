@@ -53,6 +53,7 @@ class SettingsService {
       'librarian_when_needed': _flag('librarian_when_needed', true),
       'playlist_to_serato': _flag('playlist_to_serato', true),
       'auto_artwork': _flag('auto_artwork', autopilotOn(cat)),
+      'auto_transcode_check': _flag('auto_transcode_check', autopilotOn(cat)),
       'auto_update': _flag('auto_update', true),
       'auto_install_update': _flag('auto_install_update', true),
       'surface': cat.getSetting('surface') ?? 'glass',
@@ -88,6 +89,7 @@ class SettingsService {
     'librarian_when_needed',
     'playlist_to_serato',
     'auto_artwork',
+    'auto_transcode_check',
   };
 
   void set(String key, Object? value) {

@@ -32,6 +32,7 @@ import '../online/online.dart';
 import '../services/cloud/audio_snippet_service.dart';
 import '../services/cloud/cloud_crew.dart';
 import '../services/cloud/cover_art.dart';
+import '../services/cloud/transcode_check.dart';
 import '../services/cloud/gemini_cloud_service.dart';
 import '../services/cloud/playlists.dart';
 
@@ -275,6 +276,10 @@ class AppSession {
       ),
     );
   }
+
+  /// Checks every song for fake bitrates (upscaled files), in the background.
+  Map<String, Object?> startTranscodeCheck() =>
+      _launch('transcode_check', transcodeCheckJob(dbPath));
 
   /// Writes queued catalogue changes into the music files (write-through,
   /// file_sync.dart), in the background. No-op when nothing is queued.
