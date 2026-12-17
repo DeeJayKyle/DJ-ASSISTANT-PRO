@@ -1,9 +1,11 @@
 name: Build Windows (3.x cloud)
 
 # Checks, tests and builds the Flutter app for Windows with a verified
-# ffmpeg.exe bundled (scripts/fetch_ffmpeg.ps1). Every run uploads the zipped
-# release build and SHA256SUMS.txt as an artifact; a version tag (v*) also
-# publishes them as a GitHub Release.
+# ffmpeg.exe bundled (scripts/fetch_ffmpeg.ps1). Every run builds the
+# standalone installer (DJ-Assistant_<version>_x64-setup.exe, NSIS, per-user,
+# no admin rights) and the portable zip, tests the installer, and uploads both
+# with SHA256SUMS.txt as an artifact. A version tag (v*) publishes them as a
+# GitHub Release; a manual run with release_tag adds them to that release.
 on:
   push:
     branches: [main, claude/intelligent-ritchie-u2yu95]
@@ -11,6 +13,11 @@ on:
   pull_request:
     branches: [main, claude/intelligent-ritchie-u2yu95]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing release tag to (re)upload the installer and zip to, e.g. v3.0.0 (empty: build only)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -51,26 +58,32 @@ jobs:
           $ff = Join-Path $rel 'data/flutter_assets/assets/bin/ffmpeg.exe'
           if (-not (Test-Path $ff)) { throw "ffmpeg.exe is missing from the build ($ff)" }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
+          # the standalone installer (also copies the VC++ runtime next to the app)
+          ./installer/build.ps1 -Version $v -Out "dist/DJ-Assistant_${v}_x64-setup.exe"
           $zip = "dist/DJ-Assistant-$v-windows-x64.zip"
           Compress-Archive -Path "$rel/*" -DestinationPath $zip -Force
           Push-Location dist
-          Get-ChildItem -File -Filter *.zip | ForEach-Object {
+          Get-ChildItem -File | Where-Object { $_.Extension -in '.zip', '.exe' } | ForEach-Object {
             "$((Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower())  $($_.Name)"
           } | Set-Content -Encoding ascii SHA256SUMS.txt
           Get-Content SHA256SUMS.txt
           Pop-Location
           "version=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
 
+      - name: Test the installer (update from 1.8.1, run, uninstall, fresh install)
+        run: ./installer/test-upgrade.ps1 -Setup "dist/DJ-Assistant_${{ steps.pkg.outputs.version }}_x64-setup.exe" -Version "${{ steps.pkg.outputs.version }}"
+
       - uses: actions/upload-artifact@v4
         with:
           name: dj-assistant-${{ steps.pkg.outputs.version }}-windows-x64
           path: |
+            dj_assistant_flutter/dist/*.exe
             dj_assistant_flutter/dist/*.zip
             dj_assistant_flutter/dist/SHA256SUMS.txt
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -83,13 +96,14 @@ jobs:
       - name: Publish the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           cd dist
           sha256sum -c SHA256SUMS.txt
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" *.zip SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$TAG" *.exe *.zip SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" *.zip SHA256SUMS.txt --title "DJ Assistant ${TAG#v}" \
-              --generate-notes --repo "$GITHUB_REPOSITORY"
+            # tag the commit that was built, not the default branch
+            gh release create "$TAG" *.exe *.zip SHA256SUMS.txt --title "DJ Assistant ${TAG#v}" \
+              --target "$GITHUB_SHA" --generate-notes --repo "$GITHUB_REPOSITORY"
           fi

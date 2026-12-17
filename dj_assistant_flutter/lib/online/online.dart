@@ -5,6 +5,8 @@
 /// matching service on in Settings. Tests use fakes.
 library;
 
+import 'dart:typed_data';
+
 class OnlineException implements Exception {
   OnlineException(this.message);
   final String message;
@@ -47,9 +49,13 @@ class CatalogMatch {
     this.label,
     this.isrc,
     this.key,
+    this.artworkUrl,
   });
   final String source, title, artist;
   String? album, releaseDate, label, isrc;
+
+  /// A cover image of the release (Deezer, iTunes, Discogs), when known.
+  String? artworkUrl;
 
   /// Musical key in any notation ("Am", "8A", "1m").
   String? key;
@@ -74,6 +80,23 @@ abstract class Online {
   Future<List<CatalogMatch>> deezerLookup(String artist, String title) async =>
       _na('music catalogue lookups');
 
+  /// Apple's iTunes catalogue (no key): canonical title and artist, album,
+  /// year, genre and a cover image. Ideas from CrateMate (MIT).
+  Future<List<CatalogMatch>> itunesLookup(String artist, String title) async =>
+      _na('iTunes lookups');
+
+  /// Discogs (free personal token): release, year, label, genre and style
+  /// (the detailed electronic sub-genres) and a cover image.
+  Future<List<CatalogMatch>> discogsLookup(
+    String token,
+    String artist,
+    String title,
+  ) async => _na('Discogs lookups');
+
+  /// The bytes at [url] (cover images), at most [maxBytes].
+  Future<Uint8List> fetchBytes(String url, {int maxBytes = 4 << 20}) async =>
+      _na('downloads');
+
   /// GetSongBPM (free key): tempo and key.
   Future<List<CatalogMatch>> getSongBpmLookup(
     String apiKey,
@@ -95,6 +118,23 @@ abstract class Online {
     String title,
   ) async => _na('Last.fm lookups');
 
+  /// A Spotify playlist's or album's name and tracks ([kind] 'playlist' or
+  /// 'album'), with app credentials "client id:client secret".
+  Future<RemotePlaylist> spotifyPlaylist(
+    String credentials,
+    String kind,
+    String id,
+  ) async => _na('Spotify playlists');
+
+  /// A YouTube (or YouTube Music) playlist's name and videos.
+  Future<RemotePlaylist> youtubePlaylist(String apiKey, String id) async =>
+      _na('YouTube playlists');
+
+  /// A YouTube video's title, description and most relevant comments (for
+  /// a DJ mix's tracklist).
+  Future<RemoteVideo> youtubeVideo(String apiKey, String id) async =>
+      _na('YouTube videos');
+
   /// Downloads [url] into [dest], resuming what is there. [progress] gets the
   /// bytes in the file and returns false to stop.
   Future<void> download(
@@ -102,6 +142,37 @@ abstract class Online {
     String dest,
     bool Function(int bytes) progress,
   ) async => _na('downloads');
+}
+
+/// One song of a streaming playlist, as the service lists it.
+class RemoteTrack {
+  const RemoteTrack({
+    required this.title,
+    this.artist = '',
+    this.album,
+    this.durationMs,
+    this.isrc,
+    this.channel,
+  });
+  final String title, artist;
+  final String? album, isrc;
+  final int? durationMs;
+
+  /// YouTube: the uploading channel ("Artist - Topic" on YouTube Music).
+  final String? channel;
+}
+
+/// A playlist or album read from Spotify or YouTube (names only: no audio).
+class RemoteVideo {
+  const RemoteVideo(this.title, this.description, [this.comments = const []]);
+  final String title, description;
+  final List<String> comments;
+}
+
+class RemotePlaylist {
+  const RemotePlaylist(this.name, this.tracks);
+  final String name;
+  final List<RemoteTrack> tracks;
 }
 
 /// Used when no online implementation is installed.
@@ -171,6 +242,39 @@ const onlineServices = <ServiceInfo>[
     'The artist and title text of tracks being looked up. Never audio, file paths or listening history. Needs a free Last.fm API key (last.fm/api/account/create).',
   ),
   ServiceInfo(
+    'itunes',
+    'Apple iTunes catalogue',
+    'The official spelling of title and artist, album, year, genre and a cover '
+        'image from Apple\'s catalogue (no key needed).',
+    'The artist and title text of tracks being looked up. Never audio, file paths or listening history.',
+  ),
+  ServiceInfo(
+    'discogs',
+    'Discogs',
+    'Release, year, label, genre and style (detailed electronic sub-genres) '
+        'and a cover image from Discogs.',
+    'The artist and title text of tracks being looked up. Never audio, file paths or listening history. Needs a free Discogs personal access token (discogs.com → Settings → Developers).',
+  ),
+  ServiceInfo(
+    'spotify',
+    'Spotify playlists',
+    'Reads the song list of a Spotify playlist or album link you paste, so '
+        'DJ Assistant can make a crate of the songs you own.',
+    'The playlist or album ID from the link, with your own Spotify app '
+        'credentials (developer.spotify.com → Create app; paste '
+        '"Client ID:Client secret"), kept in Windows Credential Manager. '
+        'Nothing about your library is sent.',
+  ),
+  ServiceInfo(
+    'youtube',
+    'YouTube playlists',
+    'Reads the video titles of a YouTube or YouTube Music playlist link you '
+        'paste, so DJ Assistant can make a crate of the songs you own.',
+    'The playlist ID from the link, with your own YouTube Data API key '
+        '(console.cloud.google.com → YouTube Data API v3 → Credentials), kept in '
+        'Windows Credential Manager. Nothing about your library is sent.',
+  ),
+  ServiceInfo(
     'updates',
     'App updates',
     'Checks GitHub for a newer DJ Assistant and installs it when you agree.',
@@ -179,4 +283,11 @@ const onlineServices = <ServiceInfo>[
 ];
 
 /// Services that need a key, and the credential each is saved under.
-const keyedServices = {'gemini', 'getsongbpm', 'lastfm'};
+const keyedServices = {
+  'gemini',
+  'discogs',
+  'getsongbpm',
+  'lastfm',
+  'spotify',
+  'youtube',
+};

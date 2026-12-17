@@ -63,7 +63,8 @@ void main() {
     expect(
       [
         for (final i in h['items'] as List<HealthItem>)
-          [i.id, i.label, i.count],
+          // categories added after 1.x (the fake-bitrate check, 3.1)
+          if (i.id != 'transcoded') [i.id, i.label, i.count],
       ],
       [
         for (final i in (golden['items'] as List).cast<Map>())

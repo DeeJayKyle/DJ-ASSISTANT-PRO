@@ -1,23 +1,30 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
 
 import 'package:path/path.dart' as p;
 
 import '../../core/analysis_store.dart';
+import '../../core/autopilot.dart';
 import '../../core/audio_sha.dart';
 import '../../core/catalogue.dart';
 import '../../core/cloud_cache.dart';
 import '../../core/embeddings.dart';
 import '../../core/file_sync.dart';
 import '../../core/jobs.dart';
+import '../../core/safe_write.dart';
 import '../../core/serato_library.dart';
 import '../../core/serato_sync.dart';
 import '../../core/settings.dart';
 import '../../core/suggestions.dart';
 import '../../online/online.dart';
 import 'audio_snippet_service.dart';
+import 'cover_art.dart';
 import 'gemini_cloud_service.dart';
 import 'online_metadata_service.dart';
+import 'throughput.dart';
+import 'transcode_check.dart';
 
 /// The four stages of the Cloud Analysis crew, in order.
 const crewStages = [
@@ -52,13 +59,24 @@ const analyseScopes = {
   'ids': 'The tracks you chose',
 };
 
-/// How many tracks Gemini works on at once (each request waits on the
-/// network, not this computer; the service also backs off on HTTP 429).
-const geminiConcurrency = 3;
+/// Gemini requests at once when a run starts. The crew then widens this by
+/// itself until the key's quota answers "busy" (HTTP 429), and narrows it
+/// again; see [AdaptiveLimiter].
+const geminiStartWidth = 6;
+
+/// The most Gemini requests at once (Settings can lower it with
+/// `gemini_max_parallel`).
+const geminiMaxWidth = 24;
+
+/// Judge batches at once.
+const judgeConcurrency = 3;
 
 /// How many tracks the Librarian looks up at once (each provider still
-/// keeps its own speed limit).
-const librarianConcurrency = 4;
+/// keeps its own speed limit, so this only keeps every provider busy).
+const librarianConcurrency = 16;
+
+/// ffmpeg processes (and file hashes) at once: the computer's cores, 2–8.
+int get snippetWorkers => Platform.numberOfProcessors.clamp(2, 8);
 
 class CrewPlan {
   const CrewPlan({
@@ -218,30 +236,6 @@ List<_Track> _load(Catalogue cat, List<int> ids) {
   return out;
 }
 
-/// Runs [work] on every item, [width] at a time, stopping between items
-/// when [stop] says so (pause waits inside it).
-Future<void> _pool<T>(
-  List<T> items,
-  int width,
-  Future<bool> Function() stop,
-  Future<void> Function(T) work,
-) async {
-  var next = 0;
-  var halted = false;
-  Future<void> worker() async {
-    while (!halted && next < items.length) {
-      if (await stop()) {
-        halted = true;
-        return;
-      }
-      if (next >= items.length) return;
-      await work(items[next++]);
-    }
-  }
-
-  await Future.wait([for (var i = 0; i < width; i++) worker()]);
-}
-
 /// The Cloud Analysis crew as one pausable, cancellable background job.
 /// The factories build the online side inside the job's isolate.
 ///
@@ -259,6 +253,7 @@ JobBody cloudCrewJob(
   required Secrets Function() makeSecrets,
   GeminiCloud Function(String apiKey)? makeGemini,
   SnippetSource Function()? makeSnippets,
+  PcmDecoder Function()? makeDecoder,
 }) => (ctx) async {
   final cat = Catalogue.open(plan.dbPath);
   final steps = <String>[];
@@ -293,17 +288,21 @@ JobBody cloudCrewJob(
     ctx.message = '[1/4] Scout: reading names and Serato\'s analysis…';
     final named = fillFromNames(cat, ids);
     if (named > 0) steps.add('$named field(s) filled from file names');
+    final fixed = autopilotLocalFixes(cat);
+    if (fixed > 0) steps.add('Autopilot fixed $fixed empty field(s) offline');
     if (await ctx.checkpoint()) return;
     final (fromSerato, _) = syncSeratoAnalysis(cat, plan.seratoDirs, ids: ids);
     if (fromSerato > 0) steps.add('Serato BPM/key for $fromSerato track(s)');
 
     final tracks = _load(cat, ids);
     final unhashed = tracks.where((t) => t.sha == null).toList();
-    ctx.total = unhashed.length;
-    for (final t in unhashed) {
-      if (await ctx.checkpoint()) return;
+    ctx
+      ..total = unhashed.length
+      ..progressTo(0);
+    // read and hash several files at once, each in its own isolate
+    await runPool(unhashed, () => snippetWorkers, ctx.checkpoint, (t) async {
       ctx.message = '[1/4] Scout: fingerprinting ${t.fileName}';
-      t.sha = audioSha256(t.path);
+      t.sha = await _hashInIsolate(t.path);
       if (t.sha != null) {
         cat.db.execute('UPDATE tracks SET audio_sha256=? WHERE id=?', [
           t.sha,
@@ -311,7 +310,8 @@ JobBody cloudCrewJob(
         ]);
       }
       ctx.tick(ok: t.sha != null);
-    }
+    });
+    if (await ctx.checkpoint()) return;
     final hydrated = cache.hydrateAll();
     if (hydrated > 0) {
       steps.add('$hydrated track(s) from the analysis cache (no API call)');
@@ -342,38 +342,40 @@ JobBody cloudCrewJob(
       );
     }
 
-    // ------------------------------------------------------------ Librarian
-    final lib = OnlineMetadataService.forCatalogue(cat, makeOnline(), secrets);
-    if (gemini != null && !lib.isEmpty && needMeta.isNotEmpty) {
-      ctx
-        ..total = needMeta.length
-        ..progressTo(0);
-      var found = 0;
-      await _pool(needMeta, librarianConcurrency, ctx.checkpoint, (t) async {
-        ctx.message = '[2/4] Librarian: ${t.artist} – ${t.title}';
-        final res = await lib.lookup(t.artist, t.title);
-        t.candidates = res.candidates;
-        if (res.candidates.isNotEmpty) found++;
-        res.errors.forEach((k, v) => note('$k: $v'));
-        ctx.tick();
-      });
-      if (await ctx.checkpoint()) return;
-      steps.add(
-        '${lib.enabled.length} service(s) found candidates for '
-        '$found of ${needMeta.length} track(s)',
-      );
-    } else if (gemini != null && lib.isEmpty && needMeta.isNotEmpty) {
-      steps.add(
-        'no metadata services are on; the Judge used tags and audio only',
-      );
-    }
-
-    // --------------------------------------------------------- Gemini Brain
+    // -------------------------------- Librarian, Gemini Brain and the Judge
+    // They run together as a pipeline: Gemini listens while the Librarian
+    // asks the metadata services, and each Judge batch starts as soon as
+    // its tracks have both answers, so the run takes about as long as its
+    // slowest part instead of the sum of all three.
+    final lib = OnlineMetadataService.forCatalogue(cat, makeOnline(), secrets)
+      ..whenNeeded = (cat.getSetting('librarian_when_needed') ?? '1') == '1'
+      ..cache = LookupCache(cat);
     final verdicts = <ReconcileVerdict>[];
     final heardShas = <String>{};
-    var analysed = 0, embedded = 0;
+    var analysed = 0, embedded = 0, found = 0, fromLookupCache = 0;
+    var libDone = 0, listened = 0, judged = 0;
     if (gemini != null) {
+      final maxWidth =
+          int.tryParse(cat.getSetting('gemini_max_parallel') ?? '') ??
+          geminiMaxWidth;
+      final listenLimit = AdaptiveLimiter(
+        start: geminiStartWidth,
+        max: maxWidth.clamp(1, 64),
+      );
+      final embedLimit = AdaptiveLimiter(
+        start: geminiStartWidth,
+        max: maxWidth.clamp(1, 64),
+      );
+      if (gemini is GeminiCloudService) {
+        gemini.onThrottle = () {
+          listenLimit.backOff();
+          embedLimit.backOff();
+        };
+      }
       final snippets = (makeSnippets ?? AudioSnippetService.new)();
+      final ffmpeg = Gate(snippetWorkers);
+      final judgeGate = Gate(judgeConcurrency);
+
       // one request per distinct audio: copies of a file share the answer
       final bySha = <String, List<_Track>>{};
       for (final t in tracks) {
@@ -386,49 +388,169 @@ JobBody cloudCrewJob(
         for (final MapEntry(key: sha, value: group) in bySha.entries)
           if (audioShas.contains(sha) || vectorShas.contains(sha)) group.first,
       ];
+      final useLibrarian = !lib.isEmpty && needMeta.isNotEmpty;
+      if (lib.isEmpty && needMeta.isNotEmpty) {
+        steps.add(
+          'no metadata services are on; the Judge used tags and audio only',
+        );
+      }
+
+      // what each Judge input waits for
+      final heard = {for (final sha in audioShas) sha: Completer<void>()};
+      final looked = {for (final t in needMeta) t.id: Completer<void>()};
       ctx
-        ..total = work.length
+        ..total =
+            work.length + (useLibrarian ? needMeta.length : 0) + needMeta.length
         ..progressTo(0);
-      await _pool(work, geminiConcurrency, ctx.checkpoint, (t) async {
-        ctx.message = '[3/4] Gemini Brain: listening to ${t.fileName}';
+      void show() {
+        final parts = [
+          if (work.isNotEmpty)
+            'heard $listened of ${work.length} '
+                '(${listenLimit.width} at once)',
+          if (useLibrarian) 'Librarian $libDone of ${needMeta.length}',
+          if (needMeta.isNotEmpty) 'Judge $judged of ${needMeta.length}',
+        ];
+        final stage = listened < work.length || needMeta.isNotEmpty ? 3 : 2;
+        ctx.message =
+            '[$stage/4] ${stage == 3 ? 'Gemini Brain' : 'Librarian'}: '
+            '${parts.join(' · ')}';
+      }
+
+      // the Judge: batches fill as tracks become ready
+      final ready = <_Track>[];
+      final judging = <Future<void>>[];
+      void judge(List<_Track> batch) {
+        judging.add(
+          judgeGate.run(() async {
+            if (await ctx.checkpoint()) return;
+            try {
+              final v = await gemini.reconcileMetadataBatch([
+                for (final t in batch)
+                  TrackReconcileInput(
+                    trackId: t.id,
+                    fileName: t.fileName,
+                    folder: t.folder,
+                    tags: t.tags,
+                    audio: t.audio,
+                    candidates: t.candidates,
+                  ),
+              ]);
+              verdicts.addAll(v);
+              for (final _ in batch) {
+                ctx.tick();
+              }
+            } on Object catch (e) {
+              note(e);
+              for (final _ in batch) {
+                ctx.tick(ok: false);
+              }
+            }
+            judged += batch.length;
+            show();
+          }),
+        );
+      }
+
+      void readyForJudge(_Track t) {
+        ready.add(t);
+        if (ready.length >= reconcileBatchSize) {
+          judge(List.of(ready));
+          ready.clear();
+        }
+      }
+
+      final waits = [
+        for (final t in needMeta)
+          Future.wait([
+            looked[t.id]!.future,
+            if (heard[t.sha] case final h?) h.future,
+          ]).then((_) => readyForJudge(t)),
+      ];
+
+      // the Librarian
+      final Future<void> librarian = useLibrarian
+          ? runPool(needMeta, () => librarianConcurrency, ctx.checkpoint, (
+              t,
+            ) async {
+              try {
+                final res = await lib.lookup(
+                  t.artist,
+                  t.title,
+                  needBpmKey: t.tags['bpm'] == null || t.tags['key'] == null,
+                );
+                t.candidates = res.candidates;
+                if (res.candidates.isNotEmpty) found++;
+                if (res.cached) fromLookupCache++;
+                res.errors.forEach((k, v) => note('$k: $v'));
+              } on Object catch (e) {
+                note(e);
+              }
+              libDone++;
+              ctx.tick();
+              show();
+              looked[t.id]!.complete();
+            })
+          : Future<void>.sync(() {
+              for (final c in looked.values) {
+                c.complete();
+              }
+            });
+
+      // Gemini listening: snippets made ahead on every core, requests as
+      // wide as the key allows
+      Future<void> listenTo(_Track t, AudioSnippet? snip, Object? err) async {
         final sha = t.sha!;
         final group = bySha[sha]!;
         final wantAudio = audioShas.contains(sha);
+        final wantVec = vectorShas.contains(sha);
         try {
-          final wantVec = vectorShas.contains(sha);
+          if (snip == null) throw err ?? StateError('no snippet');
           // a copy of the same audio elsewhere already has a vector
           final reuse = wantVec
               ? vectors.bySha(sha, geminiEmbeddingModel)
               : null;
-          final snip = await snippets.snippet(
-            t.path,
-            durationMs: t.durationMs,
-            mp3: wantVec && reuse == null,
-          );
-          if (wantAudio) {
-            final a = await gemini.analyzeAudioSnippet(
-              snip.opus,
-              t.fileName,
-              startSec: snip.startSec,
-            );
-            cache.put(sha, a);
-            for (final g in group) {
-              g.audio = a;
-            }
-            heardShas.add(sha);
-            analysed++;
-          }
-          if (wantVec) {
-            final v =
-                reuse ??
-                await gemini.generateTrackEmbedding(snip.mp3!, t.metadataText);
-            for (final g in group) {
-              if (vectorIds.contains(g.id)) {
-                vectors.put(g.id, sha, geminiEmbeddingModel, v);
-              }
-            }
-            embedded++;
-          }
+          bool busy(Object e) => e is GeminiException && e.status == 429;
+          await Future.wait([
+            if (wantAudio)
+              listenLimit
+                  .run(
+                    () => gemini.analyzeAudioSnippet(
+                      snip.opus,
+                      t.fileName,
+                      startSec: snip.startSec,
+                    ),
+                    isThrottle: busy,
+                  )
+                  .then((a) {
+                    cache.put(sha, a);
+                    for (final g in group) {
+                      g.audio = a;
+                    }
+                    heardShas.add(sha);
+                    analysed++;
+                  }),
+            if (wantVec)
+              (reuse != null
+                      ? Future.value(reuse)
+                      : embedLimit.run(
+                          () => gemini.generateTrackEmbedding(
+                            snip.mp3 ?? snip.opus,
+                            t.metadataText,
+                            mimeType: snip.mp3 != null
+                                ? 'audio/mpeg'
+                                : 'audio/ogg',
+                          ),
+                          isThrottle: busy,
+                        ))
+                  .then((v) {
+                    for (final g in group) {
+                      if (vectorIds.contains(g.id)) {
+                        vectors.put(g.id, sha, geminiEmbeddingModel, v);
+                      }
+                    }
+                    embedded++;
+                  }),
+          ]);
           ctx.tick();
         } on Object catch (e) {
           note(e);
@@ -442,56 +564,66 @@ JobBody cloudCrewJob(
             }
           }
           ctx.tick(ok: false);
+        } finally {
+          listened++;
+          show();
+          if (!(heard[sha]?.isCompleted ?? true)) heard[sha]!.complete();
         }
-      });
+      }
+
+      Future<void> listening() async {
+        final inFlight = <Future<void>>{};
+        await for (final (t, snip, err) in prefetch<_Track, AudioSnippet>(
+          work,
+          (t) => ffmpeg.run(
+            () => snippets.snippet(
+              t.path,
+              durationMs: t.durationMs,
+              mp3:
+                  vectorShas.contains(t.sha) &&
+                  vectors.bySha(t.sha!, geminiEmbeddingModel) == null,
+            ),
+          ),
+          ahead: snippetWorkers * 6,
+        )) {
+          // keep only a few snippets waiting, so memory stays small
+          while (inFlight.length >= listenLimit.width * 2) {
+            await Future.any(inFlight);
+          }
+          if (await ctx.checkpoint()) break;
+          late final Future<void> f;
+          f = listenTo(t, snip, err).whenComplete(() => inFlight.remove(f));
+          inFlight.add(f);
+        }
+        await Future.wait(inFlight);
+      }
+
+      show();
+      await Future.wait([librarian, listening()]);
       if (await ctx.checkpoint()) return;
+      // a cancelled or failed listen still frees its tracks for the Judge
+      for (final c in [...heard.values, ...looked.values]) {
+        if (!c.isCompleted) c.complete();
+      }
+      await Future.wait(waits);
+      if (ready.isNotEmpty) judge(List.of(ready));
+      await Future.wait(judging);
+      if (await ctx.checkpoint()) return;
+
+      if (useLibrarian) {
+        steps.add(
+          '${lib.enabled.length} service(s) found candidates for '
+          '$found of ${needMeta.length} track(s)'
+          '${fromLookupCache > 0 ? ' ($fromLookupCache remembered from earlier runs)' : ''}',
+        );
+      }
       if (work.isNotEmpty) {
         steps.add(
           'Gemini heard $analysed track(s)'
-          '${embedded > 0 ? ' and made $embedded sound-alike vector(s)' : ''}',
+          '${embedded > 0 ? ' and made $embedded sound-alike vector(s)' : ''}'
+          ', up to ${listenLimit.width} at once'
+          '${listenLimit.throttled > 0 ? ' (slowed down ${listenLimit.throttled}× for the key\'s quota)' : ''}',
         );
-      }
-
-      // the Judge, in batches
-      if (needMeta.isNotEmpty) {
-        final batches = [
-          for (var i = 0; i < needMeta.length; i += reconcileBatchSize)
-            needMeta.sublist(
-              i,
-              (i + reconcileBatchSize).clamp(0, needMeta.length),
-            ),
-        ];
-        ctx
-          ..total = needMeta.length
-          ..progressTo(0);
-        for (final (bi, batch) in batches.indexed) {
-          if (await ctx.checkpoint()) return;
-          ctx.message =
-              '[3/4] Gemini Brain: judging metadata, batch ${bi + 1} of ${batches.length}';
-          try {
-            verdicts.addAll(
-              await gemini.reconcileMetadataBatch([
-                for (final t in batch)
-                  TrackReconcileInput(
-                    trackId: t.id,
-                    fileName: t.fileName,
-                    folder: t.folder,
-                    tags: t.tags,
-                    audio: t.audio,
-                    candidates: t.candidates,
-                  ),
-              ]),
-            );
-            for (final _ in batch) {
-              ctx.tick();
-            }
-          } on Object catch (e) {
-            note(e);
-            for (final _ in batch) {
-              ctx.tick(ok: false);
-            }
-          }
-        }
       }
     }
 
@@ -545,6 +677,37 @@ JobBody cloudCrewJob(
         'wrote $written file(s)${failed > 0 ? ' ($failed could not be written)' : ''}',
       );
     }
+    // cover art for files with none, from the covers the Librarian found
+    if (autoCoverArtOn(cat) && !ctx.cancelled) {
+      final writer = SafeWriteService(cat, plan.dataDir);
+      final due = writer.enabled ? coverArtDue(cat, ids) : const <int>[];
+      if (due.isNotEmpty) {
+        ctx.message = '[4/4] Clerk: adding cover art…';
+        final art = await addMissingCovers(cat, lib.online, writer, due);
+        if (art.summary.isNotEmpty) steps.add(art.summary);
+      }
+    }
+    // fake-bitrate check of the new songs (reads only)
+    // (skipped quietly without ffmpeg; the button says why)
+    if (autoTranscodeCheckOn(cat) &&
+        !ctx.cancelled &&
+        (makeDecoder != null || AudioSnippetService.locateFfmpeg() != null)) {
+      final due = transcodeDue(cat, ids);
+      if (due.isNotEmpty) {
+        ctx.message =
+            '[4/4] Clerk: checking ${due.length} file(s) for fake bitrates…';
+        try {
+          final t = await runTranscodeCheck(
+            cat,
+            due,
+            decode: makeDecoder?.call(),
+          );
+          if (t.summary.isNotEmpty) steps.add(t.summary);
+        } on SnippetException catch (e) {
+          note(e);
+        }
+      }
+    }
     if (seratoSyncQueued(cat) > 0) {
       ctx.message = "[4/4] Clerk: updating Serato's library…";
       final (st, sf, n) = flushSeratoSync(
@@ -588,6 +751,10 @@ JobBody cloudCrewJob(
     cat.close();
   }
 };
+
+/// [audioSha256] in a fresh isolate: only the path crosses over.
+Future<String?> _hashInIsolate(String path) =>
+    Isolate.run(() => audioSha256(path));
 
 int _pending(Catalogue cat, int trackId) =>
     cat.db.select(

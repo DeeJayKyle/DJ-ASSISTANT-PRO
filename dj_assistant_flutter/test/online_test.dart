@@ -20,6 +20,34 @@ import 'scanner_test.dart' show copyLibrary;
 String _t(String title) => title.split(' (').first;
 
 /// The scripted services of 1.x `tests/v1.rs` (`FakeOnline`).
+/// [FakeOnline] that records which services were asked; it knows nothing
+/// about "Nobody" on Deezer.
+class CountingOnline extends FakeOnline {
+  final calls = <String>[];
+
+  @override
+  Future<List<MbRecording>> musicbrainzRecordings(String artist, String title) {
+    calls.add('musicbrainz');
+    return super.musicbrainzRecordings(artist, title);
+  }
+
+  @override
+  Future<List<CatalogMatch>> deezerLookup(String artist, String title) async {
+    calls.add('deezer');
+    return artist == 'Nobody' ? [] : super.deezerLookup(artist, title);
+  }
+
+  @override
+  Future<List<CatalogMatch>> getSongBpmLookup(
+    String key,
+    String artist,
+    String title,
+  ) {
+    calls.add('getsongbpm');
+    return super.getSongBpmLookup(key, artist, title);
+  }
+}
+
 class FakeOnline extends Online {
   @override
   Future<List<MbRecording>> musicbrainzRecordings(
@@ -117,7 +145,7 @@ void main() {
       enabled: lib.enabled,
       retries: 1,
       baseDelay: const Duration(milliseconds: 1),
-    );
+    )..whenNeeded = false;
     expect(lookups.enabled, {'musicbrainz', 'deezer', 'getsongbpm', 'lastfm'});
     final r = await lookups.lookup('Lagos Lights', 'Sunrise Groove');
     expect(
@@ -128,6 +156,67 @@ void main() {
     expect(r.candidates[2].camelotKey, '8A');
     // Last.fm was rate limited on every try: reported, others kept
     expect(r.errors['lastfm'], contains('too many requests'));
+  });
+
+  test('the Librarian asks the slow services only when needed, once', () async {
+    await runScan(cat);
+    final secrets = MemorySecrets();
+    final settings = SettingsService(cat, secrets);
+    for (final s in ['musicbrainz', 'deezer', 'getsongbpm']) {
+      if (s == 'getsongbpm') settings.setSecret(s, 'gsb-key');
+      settings.setService(s, true);
+    }
+    final online = CountingOnline();
+    final lookups = OnlineMetadataService(
+      online,
+      secrets,
+      enabled: {'musicbrainz', 'deezer', 'getsongbpm'},
+      retries: 1,
+      baseDelay: const Duration(milliseconds: 1),
+    )..cache = LookupCache(cat);
+    // Deezer settles year, album and label: no MusicBrainz; BPM and key
+    // are known: no GetSongBPM
+    final r = await lookups.lookup(
+      'Lagos Lights',
+      'Sunrise Groove',
+      needBpmKey: false,
+    );
+    expect([for (final c in r.candidates) c.provider], ['Deezer']);
+    expect(online.calls, ['deezer']);
+    // asked again (a copy, a re-run): answered from the catalogue
+    final again = await lookups.lookup('LAGOS LIGHTS', 'Sunrise Groove');
+    expect(again.cached, isTrue);
+    expect(again.candidates.single.album, r.candidates.single.album);
+    expect(online.calls, ['deezer']);
+    // Deezer finds nothing: MusicBrainz and GetSongBPM fill in
+    online.calls.clear();
+    await lookups.lookup('Nobody', 'Unknown Song');
+    expect(online.calls.toSet(), {'deezer', 'getsongbpm', 'musicbrainz'});
+  });
+
+  test('settled without MusicBrainz needs one year, an album and a label', () {
+    const a = MetadataCandidate(
+      provider: 'Deezer',
+      title: 't',
+      artist: 'a',
+      album: 'X',
+      label: 'L',
+      year: 2015,
+    );
+    expect(settledWithoutMusicBrainz([a]), isTrue);
+    expect(
+      settledWithoutMusicBrainz([
+        a,
+        const MetadataCandidate(
+          provider: 'Last.fm',
+          title: 't',
+          artist: 'a',
+          year: 2019,
+        ),
+      ]),
+      isFalse,
+    );
+    expect(settledWithoutMusicBrainz(const []), isFalse);
   });
 
   test('a keyed service without its key is not asked', () {

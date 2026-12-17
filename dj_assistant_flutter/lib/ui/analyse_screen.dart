@@ -59,6 +59,19 @@ const _providers = [
     'Album, release date, label, genre and sometimes BPM. Free, no key.',
   ),
   _Provider(
+    'itunes',
+    'Apple iTunes',
+    'Official title and artist spelling, album, year, genre and cover art. '
+        'Free, no key (about 20 lookups a minute, so asked only when needed).',
+  ),
+  _Provider(
+    'discogs',
+    'Discogs',
+    'Release, year, label and detailed styles (Deep House, Afro House…) '
+        'plus cover art. Free personal token.',
+    key: 'Discogs personal access token (discogs.com → Settings → Developers)',
+  ),
+  _Provider(
     'getsongbpm',
     'GetSongBPM',
     'BPM and musical / Camelot key. Free key.',
@@ -217,6 +230,34 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
             ),
             icon: const Icon(Icons.cloud_sync_outlined),
             label: const Text('Analyse'),
+          ),
+          Tooltip(
+            message: 'Adds the release cover to every song whose file has no picture. A picture already in a file is never replaced.',
+            child: OutlinedButton.icon(
+              onPressed: live || s.jobs.running('cover_art')
+                  ? null
+                  : () => guard(
+                      s.startCoverArt,
+                      done: 'Looking for missing cover art in the background…',
+                      bump: ref,
+                    ),
+              icon: const Icon(Icons.image_outlined),
+              label: const Text('Add missing cover art'),
+            ),
+          ),
+          Tooltip(
+            message: 'Finds files sold as 320 kbps or lossless that were made from a smaller MP3. Files are only read; findings appear under Health.',
+            child: OutlinedButton.icon(
+              onPressed: s.jobs.running('transcode_check')
+                  ? null
+                  : () => guard(
+                      s.startTranscodeCheck,
+                      done: 'Checking for fake bitrates in the background…',
+                      bump: ref,
+                    ),
+              icon: const Icon(Icons.graphic_eq),
+              label: const Text('Check for fake bitrates'),
+            ),
           ),
           if (live) ...[
             OutlinedButton.icon(
@@ -405,8 +446,10 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
     final providers = Panel(
       title: 'Metadata services',
       subtitle:
-          'Ground truth for the Judge. Each is asked about every track at '
-          'once, at its own fair-use speed. Only artist and title are sent.',
+          'Ground truth for the Judge, asked while Gemini listens, each at '
+          'its own fair-use speed. MusicBrainz and GetSongBPM are asked only '
+          'when the others leave something open, and answers are remembered '
+          'between runs. Only artist and title are sent.',
       child: Column(
         children: [
           for (final a in _providers)

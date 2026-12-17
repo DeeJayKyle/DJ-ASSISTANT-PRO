@@ -418,4 +418,47 @@ CREATE TABLE track_embeddings (
 );
 CREATE INDEX idx_track_embeddings_sha ON track_embeddings(audio_sha256);
 ''',
+  // 3.1: the Librarian's answers by artist and title (re-runs, copies and
+  // resumed runs ask no service again), and playlist links turned into crates.
+  r'''
+CREATE TABLE metadata_lookup_cache (
+    lookup_key TEXT PRIMARY KEY,
+    providers TEXT NOT NULL,
+    candidates_json TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL
+);
+CREATE TABLE playlist_links (
+    id INTEGER PRIMARY KEY,
+    url TEXT NOT NULL UNIQUE,
+    source TEXT NOT NULL,
+    name TEXT,
+    crate_id INTEGER,
+    serato_crate TEXT,
+    lines_json TEXT NOT NULL DEFAULT '[]',
+    matched INTEGER NOT NULL DEFAULT 0,
+    missing INTEGER NOT NULL DEFAULT 0,
+    auto_refresh INTEGER NOT NULL DEFAULT 1,
+    synced_at INTEGER,
+    added_at INTEGER NOT NULL
+);
+''',
+  // 3.1: which tracks were checked for cover art, so each file is read once,
+  // and the fake-bitrate (transcode) check's findings.
+  r'''
+CREATE TABLE cover_art (
+    track_id INTEGER PRIMARY KEY,
+    status TEXT NOT NULL,
+    detail TEXT,
+    checked_at INTEGER NOT NULL
+);
+CREATE TABLE transcode_check (
+    track_id INTEGER PRIMARY KEY,
+    file_size INTEGER NOT NULL,
+    verdict TEXT NOT NULL,
+    confidence INTEGER,
+    band_ratio_db REAL,
+    cutoff_khz REAL,
+    checked_at INTEGER NOT NULL
+);
+''',
 ];

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'analysis_store.dart';
+import 'autopilot.dart';
 import 'catalogue.dart';
 import 'keys.dart';
 import 'suggestions.dart';
@@ -142,7 +143,7 @@ enum ApplyMode {
   static ApplyMode of(Catalogue cat) {
     final v = cat.getSetting('cloud_apply_mode');
     return ApplyMode.values.where((m) => m.id == v).firstOrNull ??
-        ApplyMode.review;
+        (autopilotOn(cat) ? ApplyMode.confident : ApplyMode.review);
   }
 }
 
@@ -198,7 +199,10 @@ int suggestAndApply(
     final auto = switch (mode) {
       ApplyMode.review => false,
       ApplyMode.fill => current == null,
-      ApplyMode.confident => current == null || confidence >= confidentFix,
+      ApplyMode.confident =>
+        current == null ||
+            (confidence >= confidentFix &&
+                !(autopilotOn(cat) && protectedFields.contains(field))),
     };
     if (!auto) continue;
     final r = cat.db.select(

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'autopilot.dart';
 import 'catalogue.dart';
 import 'tags.dart';
 
@@ -15,7 +16,10 @@ class FolderWatcher {
   final _subs = <StreamSubscription<FileSystemEvent>>[];
   final watched = <String>[];
 
-  bool get enabled => cat.getSetting('watch_enabled') == '1';
+  /// On when switched on, or by default while Autopilot is on.
+  bool get enabled =>
+      (cat.getSetting('watch_enabled') ?? (autopilotOn(cat) ? '1' : '0')) ==
+      '1';
 
   void start() {
     stop();

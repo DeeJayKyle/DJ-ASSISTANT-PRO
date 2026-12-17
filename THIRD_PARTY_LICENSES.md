@@ -10,6 +10,39 @@ Bundled binaries and assets:
 | SQLite (via `sqlite3`) | Public domain | |
 | Inter typeface | SIL Open Font License 1.1 | `assets/fonts/Inter-OFL.txt` |
 
+Methods adapted from other projects (rewritten in Dart; no code is bundled from them):
+
+| Project | Licence | What DJ Assistant uses |
+|---|---|---|
+| [CrateMate](https://github.com/zarrebarre/CrateMate), © 2026 Zack Lagerstrom | MIT | The Apple iTunes and Discogs lookups (`lib/online/parsers.dart`, `http_online.dart`), cover art (`lib/services/cloud/cover_art.dart`), the fake-bitrate check's method and thresholds (`lib/core/transcode.dart`) and the two-pass duplicates by name (`lib/core/name_duplicates.dart`). |
+| CrateLoom | Apache-2.0 | The DJ-mix tracklist patterns (timestamps, "ID - ID", remix credits) in `lib/services/cloud/mix_tracklist.dart`. Changed: rewritten in Dart, with a description-or-comments choice. Licence text: <https://www.apache.org/licenses/LICENSE-2.0>. |
+
+CrateMate's licence:
+
+```
+MIT License
+
+Copyright (c) 2026 Zack Lagerstrom
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 | Package | Version | Licence |
 |---|---|---|
 | archive | 4.6.0 | MIT |

@@ -29,7 +29,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void _set(String k, Object? v) => guard(() {
     final s = ref.read(sessionProvider);
     s.settings.set(k, v);
-    if (k == 'watch_enabled') v == true ? s.watcher.start() : s.watcher.stop();
+    // Autopilot turns folder watching on or off unless it was set by hand
+    if (k == 'watch_enabled' || k == 'autopilot') {
+      s.watcher.enabled ? s.watcher.start() : s.watcher.stop();
+    }
   }, bump: ref);
 
   @override
@@ -118,6 +121,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             title: 'Library',
             child: Column(
               children: [
+                sw(
+                  'autopilot',
+                  'Autopilot',
+                  sub: 'DJ Assistant looks after your library by itself: it watches your music folders, analyses new songs, applies confident fixes (a title or artist that is already filled is never replaced without your review), fills empty fields from file names, and keeps playlist crates up to date. Every automatic change can be undone below.',
+                ),
+                sw(
+                  'auto_artwork',
+                  'Add missing cover art',
+                  sub: 'Songs whose files have no picture get the release cover found by the online analysers (Deezer, Apple, Discogs). A picture already in a file is never replaced. Needs writing to music files to be on.',
+                ),
+                sw(
+                  'auto_transcode_check',
+                  'Check new songs for fake bitrates',
+                  sub: 'Listens for files sold as 320 kbps or lossless that were made from a smaller MP3 (their sound stops near 16 kHz). Findings appear under Health; files are only read.',
+                ),
                 sw(
                   'auto_prep',
                   'Analyse new songs automatically',

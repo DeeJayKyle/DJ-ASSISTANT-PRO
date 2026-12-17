@@ -56,6 +56,13 @@ final enumValues = <String, List<(String, String)>>{
     ('low_bitrate', 'Low bitrate'),
     ('unknown', 'Unknown'),
   ],
+  'transcode': [
+    ('ok', 'Genuine'),
+    ('suspect', 'Suspect'),
+    ('likely_fake', 'Likely upscaled'),
+    ('unknown', 'Could not check'),
+    ('unchecked', 'Not checked yet'),
+  ],
   'status': [
     ('ok', 'OK'),
     ('error', 'Unreadable'),
@@ -204,6 +211,7 @@ final qualityOptions = <QuickOption>[
   QuickOption('Lossy', cond('quality', 'equals', 'lossy')),
   QuickOption('Lossless', cond('quality', 'equals', 'lossless')),
   QuickOption('Unknown', cond('quality', 'equals', 'unknown')),
+  QuickOption('Likely upscaled', cond('transcode', 'equals', 'likely_fake')),
   QuickOption('Video (HD 720p+)', {
     'kind': 'group',
     'match': 'all',

@@ -31,7 +31,10 @@ import '../online/http_online.dart';
 import '../online/online.dart';
 import '../services/cloud/audio_snippet_service.dart';
 import '../services/cloud/cloud_crew.dart';
+import '../services/cloud/cover_art.dart';
+import '../services/cloud/transcode_check.dart';
 import '../services/cloud/gemini_cloud_service.dart';
+import '../services/cloud/playlists.dart';
 
 /// Builds the online implementation inside a job's isolate (top-level, so it
 /// can be sent there).
@@ -115,6 +118,47 @@ class AppSession {
     return SeratoLibrary.find();
   }
 
+  /// Playlist and album links turned into crates (and Serato crates, unless
+  /// `playlist_to_serato` is off).
+  late final playlists = PlaylistCrates(
+    cat,
+    serato: () => (cat.getSetting('playlist_to_serato') ?? '1') == '1'
+        ? seratoLibrary
+        : null,
+  );
+
+  /// Reads a Spotify / YouTube / YouTube Music link and makes its crates.
+  Future<PlaylistSync> importPlaylist(String link) =>
+      playlists.importLink(link, online, secrets, gemini: gemini);
+
+  /// After new music arrives: playlists missing songs are matched again
+  /// (no request to Spotify or YouTube), and once a day every saved link is
+  /// read again so songs added to the playlist are picked up.
+  Future<String?> autoPlaylists() async {
+    if (playlists.list().isEmpty) return null;
+    final notes = <String>[];
+    final last = int.tryParse(cat.getSetting('playlists_refreshed_at') ?? '');
+    if (last == null || nowMs() - last > 24 * 3600 * 1000) {
+      cat.setSetting('playlists_refreshed_at', '${nowMs()}');
+      final (done, errors) = await playlists.refreshAll(
+        online,
+        secrets,
+        gemini: gemini,
+      );
+      notes
+        ..addAll([
+          for (final d in done)
+            if (d.added > 0) d.summary,
+        ])
+        ..addAll(errors.take(3));
+    } else {
+      for (final d in await playlists.rematchAll(gemini: gemini)) {
+        if (d.added > 0) notes.add(d.summary);
+      }
+    }
+    return notes.isEmpty ? null : notes.join('\n');
+  }
+
   /// ZIP backups taken before every change to Serato's files.
   late final seratoBackups = SeratoBackups(p.join(dataDir, 'serato_backups'));
 
@@ -143,6 +187,7 @@ class AppSession {
 
   void _afterScan() {
     if (autoPrepEnabled(cat)) runAnalyse();
+    unawaited(autoPlaylists().then((_) {}, onError: (Object _) {}));
   }
 
   /// Music dropped onto the window: folders, and the folders of dropped
@@ -217,6 +262,24 @@ class AppSession {
       ),
     );
   }
+
+  /// Adds the release cover to every file in the library that has none.
+  Map<String, Object?> startCoverArt() {
+    final store = secrets is MemorySecrets ? secrets : null;
+    return _launch(
+      'cover_art',
+      coverArtJob(
+        dbPath,
+        dataDir,
+        makeOnline: onlineFactory,
+        makeSecrets: () => store ?? platformSecrets(),
+      ),
+    );
+  }
+
+  /// Checks every song for fake bitrates (upscaled files), in the background.
+  Map<String, Object?> startTranscodeCheck() =>
+      _launch('transcode_check', transcodeCheckJob(dbPath));
 
   /// Writes queued catalogue changes into the music files (write-through,
   /// file_sync.dart), in the background. No-op when nothing is queued.

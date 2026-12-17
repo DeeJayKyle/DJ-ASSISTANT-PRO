@@ -76,6 +76,10 @@ class RuleException implements Exception {
     'video_height': ('t.height', _T.number),
     'frame_rate': ('t.frame_rate', _T.number),
     'tag': ('', _T.tag),
+    'transcode': (
+      "COALESCE((SELECT x.verdict FROM transcode_check x WHERE x.track_id = t.id), 'unchecked')",
+      _T.enumeration,
+    ),
     'status': (
       "(CASE WHEN t.presence='missing' AND t.removed_at IS NOT NULL THEN 'removed' WHEN t.presence='missing' THEN 'missing' WHEN r.status='offline' THEN 'offline' WHEN t.read_status<>'ok' THEN t.read_status ELSE 'ok' END)",
       _T.enumeration,

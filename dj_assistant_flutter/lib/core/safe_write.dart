@@ -1,6 +1,7 @@
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
@@ -212,12 +213,45 @@ class SafeWriteService {
     return results;
   }
 
+  /// Adds [image] as the front cover of a track's file when the file has no
+  /// picture yet, through the same verified path as tag edits (backup, temp
+  /// copy, audio and every other tag item checked, then rename). Logged as a
+  /// tag write with the field 'artwork', so it can be rolled back. Returns the
+  /// change id, or null when the file already has a picture or cannot take
+  /// one.
+  int? addArtwork(int trackId, Uint8List image) {
+    if (!enabled) _no('Writing to music files is turned off.');
+    if (imageMime(image) == null) _no('not a JPEG or PNG image');
+    final pc = _plan(trackId, const {});
+    // With no values asked for, the only expected "block" is "Nothing to
+    // change"; anything else (missing file, video, format) means no cover.
+    if (pc.format.isEmpty ||
+        (pc.blocked != null && !pc.blocked!.startsWith('Nothing'))) {
+      return null;
+    }
+    if (hasArtwork(pc.path, pc.format)) return null;
+    final (w, h) = imageSize(image) ?? (0, 0);
+    pc
+      ..blocked = null
+      ..changes['artwork'] = (null, '${imageMime(image)} ${w}x$h');
+    try {
+      return _applyOne(pc, artwork: image);
+    } catch (e) {
+      final msg = e is SafeWriteException ? e.message : '$e';
+      cat.db.execute(
+        "INSERT INTO change_log(track_id, path, action, changes_json, status, error, at) VALUES (?,?,'tag_write',?,'failed',?,?)",
+        [pc.trackId, pc.path, pc.changesJson, msg, nowMs()],
+      );
+      rethrow;
+    }
+  }
+
   String _tempBeside(String path) => p.join(
     p.dirname(path),
     '.${p.basename(path)}.djassistant-${nowMs()}.tmp',
   );
 
-  int _applyOne(PlannedChange pc) {
+  int _applyOne(PlannedChange pc, {Uint8List? artwork}) {
     final path = pc.path, kind = pc.format;
     // 3. unchanged since the preview?
     if (stampOf(path) != pc.stamp) {
@@ -257,9 +291,13 @@ class SafeWriteService {
     File(path).copySync(tmp);
     try {
       try {
-        writeTagsInPlace(tmp, kind, {
-          for (final e in pc.changes.entries) e.key: e.value.$2,
-        });
+        if (artwork != null) {
+          addArtworkInPlace(tmp, kind, artwork);
+        } else {
+          writeTagsInPlace(tmp, kind, {
+            for (final e in pc.changes.entries) e.key: e.value.$2,
+          });
+        }
       } on TagWriteException catch (e) {
         _no('writing tags failed: ${e.message}');
       }
@@ -275,7 +313,11 @@ class SafeWriteService {
         );
       }
       final after = readWritableTags(tmp, kind);
+      if (artwork != null && !hasArtwork(tmp, kind)) {
+        _no('verification failed: the cover does not read back');
+      }
       for (final e in pc.changes.entries) {
+        if (e.key == 'artwork') continue;
         final got = after[e.key], want = e.value.$2;
         final ok = want == null
             ? got == null

@@ -268,6 +268,21 @@ int? yearIn(String s) {
   return null;
 }
 
+/// Waiting suggestions that agree: one field, one value, one source.
+class SuggestionGroup {
+  const SuggestionGroup(
+    this.field,
+    this.value,
+    this.source,
+    this.count,
+    this.minConfidence,
+    this.maxConfidence,
+  );
+  final String field, value, source;
+  final int count;
+  final double minConfidence, maxConfidence;
+}
+
 class SuggestionsService {
   SuggestionsService(this.cat);
   final Catalogue cat;
@@ -416,6 +431,36 @@ class SuggestionsService {
   }
 
   /// Accepts each of [ids] (still pending ones only). Returns (accepted, failed).
+  /// Waiting changes that say the same thing about many tracks (same field,
+  /// value and source), biggest first: one decision for all of them.
+  List<SuggestionGroup> pendingGroups({int min = 2, int limit = 12}) => [
+    for (final r in cat.db.select(
+      'SELECT field, suggested_value AS v, source, COUNT(*) AS n, '
+      'MIN(confidence) AS lo, MAX(confidence) AS hi FROM suggestions '
+      "WHERE status='pending' GROUP BY field, suggested_value, source "
+      'HAVING COUNT(*) >= ? ORDER BY n DESC, field, v LIMIT ?',
+      [min, limit],
+    ))
+      SuggestionGroup(
+        r['field'] as String,
+        r['v'] as String,
+        r['source'] as String,
+        r['n'] as int,
+        (r['lo'] as num?)?.toDouble() ?? 0,
+        (r['hi'] as num?)?.toDouble() ?? 0,
+      ),
+  ];
+
+  /// The waiting suggestions of one [pendingGroups] group.
+  List<int> groupIds(SuggestionGroup g) => [
+    for (final r in cat.db.select(
+      "SELECT id FROM suggestions WHERE status='pending' AND field=? "
+      'AND suggested_value=? AND source=? ORDER BY id',
+      [g.field, g.value, g.source],
+    ))
+      r['id'] as int,
+  ];
+
   (int, int) acceptMany(Iterable<int> ids) => _many(ids, (id) {
     if (!_stillPending(id)) return false;
     accept(id);
@@ -496,15 +541,18 @@ class SuggestionsService {
 
   /// Fills empty fields from the best suggestion at or above [minFill]; replaces an
   /// existing value only at or above [minReplace].
+  /// Fields in [protect] are only filled, never replaced.
   int acceptRecommended(
     double minFill,
     double minReplace, {
     String by = 'you',
+    Set<String> protect = const {},
   }) {
     var n = 0;
     for (final s in list(status: 'pending')) {
       if (!autoFields.contains(s.field)) continue;
       final empty = s.currentValue == null || s.currentValue!.trim().isEmpty;
+      if (!empty && protect.contains(s.field)) continue;
       if ((s.confidence ?? 0) < (empty ? minFill : minReplace)) continue;
       if (!_stillPending(s.id)) continue;
       try {

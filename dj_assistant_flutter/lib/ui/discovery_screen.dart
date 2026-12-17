@@ -8,6 +8,7 @@ import '../core/crates.dart';
 import '../services/cloud/discovery.dart';
 import '../services/cloud/online_metadata_service.dart';
 import 'format.dart';
+import 'playlist_links_panel.dart';
 import 'state.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -151,6 +152,8 @@ class _DiscoveryScreenState extends ConsumerState<DiscoveryScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          const PlaylistLinksPanel(),
+          const SizedBox(height: Space.x3),
           Panel(
             title: 'Match a tracklist',
             subtitle: gemini
