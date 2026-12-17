@@ -572,6 +572,43 @@ class HttpOnline extends Online {
   }
 
   @override
+  Future<RemoteVideo> youtubeVideo(String apiKey, String id) async {
+    final v = await _youtubeGet({
+      '_': 'videos',
+      'part': 'snippet',
+      'id': id,
+    }, apiKey);
+    final first = list(at(v, 'items')).firstOrNull;
+    if (first == null) {
+      throw OnlineException(
+        'YouTube could not find that video (private videos cannot be read).',
+      );
+    }
+    final comments = <String>[];
+    try {
+      final c = await _youtubeGet({
+        '_': 'commentThreads',
+        'part': 'snippet',
+        'videoId': id,
+        'order': 'relevance',
+        'textFormat': 'plainText',
+        'maxResults': '20',
+      }, apiKey);
+      for (final it in list(at(c, 'items'))) {
+        final t = str(at(it, 'snippet/topLevelComment/snippet/textDisplay'));
+        if (t != null) comments.add(t);
+      }
+    } on OnlineException {
+      // comments turned off: the description alone
+    }
+    return RemoteVideo(
+      str(at(first, 'snippet/title')) ?? 'YouTube mix',
+      str(at(first, 'snippet/description')) ?? '',
+      comments,
+    );
+  }
+
+  @override
   Future<void> download(
     String url,
     String dest,

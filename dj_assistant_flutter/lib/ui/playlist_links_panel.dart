@@ -128,8 +128,9 @@ class _PlaylistLinksPanelState extends ConsumerState<PlaylistLinksPanel> {
     return Panel(
       title: 'Playlist links → crates',
       subtitle:
-          'Paste a Spotify playlist or album, or a YouTube / YouTube Music '
-          'playlist. You get a crate of the songs you own, in DJ Assistant and '
+          'Paste a Spotify playlist or album, a YouTube / YouTube Music '
+          'playlist, or a YouTube DJ mix (its timestamped tracklist is read '
+          'from the description or comments). You get a crate of the songs you own, in DJ Assistant and '
           'in Serato (under “Playlists”), and store links for the rest. Bought '
           'songs join the crates by themselves after the next scan.',
       trailing: saved.isEmpty
@@ -165,10 +166,11 @@ class _PlaylistLinksPanelState extends ConsumerState<PlaylistLinksPanel> {
                 child: TextField(
                   controller: _link,
                   decoration: const InputDecoration(
-                    labelText: 'Playlist or album link',
+                    labelText: 'Playlist, album or DJ-mix link',
                     hintText:
-                        'https://open.spotify.com/playlist/… or '
-                        'https://music.youtube.com/playlist?list=…',
+                        'https://open.spotify.com/playlist/…, '
+                        'https://music.youtube.com/playlist?list=… or a '
+                        'YouTube mix with a tracklist (youtube.com/watch?v=…)',
                   ),
                   onSubmitted: (_) => _import(),
                 ),

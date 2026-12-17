@@ -6,6 +6,7 @@ import '../../core/serato_library.dart';
 import '../../core/settings.dart';
 import '../../online/online.dart';
 import 'discovery.dart';
+import 'mix_tracklist.dart';
 import 'gemini_cloud_service.dart';
 
 /// A playlist or album link, understood.
@@ -60,6 +61,17 @@ PlaylistRef? parsePlaylistLink(String link) {
     final list = u.queryParameters['list'];
     if (list != null && RegExp(r'^[A-Za-z0-9_-]{10,80}$').hasMatch(list)) {
       return PlaylistRef('youtube', 'playlist', list);
+    }
+    // a single video: a DJ mix whose tracklist is in its description
+    final seg = u.pathSegments;
+    final v = host == 'youtu.be'
+        ? seg.firstOrNull
+        : (u.queryParameters['v'] ??
+              (seg.length == 2 && (seg[0] == 'live' || seg[0] == 'shorts')
+                  ? seg[1]
+                  : null));
+    if (v != null && RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(v)) {
+      return PlaylistRef('youtube', 'mix', v);
     }
   }
   return null;
@@ -197,8 +209,8 @@ class PlaylistCrates {
     final ref = parsePlaylistLink(link);
     if (ref == null) {
       throw PlaylistException(
-        'That is not a Spotify playlist or album link, or a YouTube / '
-        'YouTube Music playlist link.',
+        'That is not a Spotify playlist or album link, a YouTube / '
+        'YouTube Music playlist link, or a YouTube DJ mix.',
       );
     }
     final key = secrets.get(ref.source);
@@ -212,6 +224,23 @@ class PlaylistCrates {
       );
     }
     try {
+      if (ref.kind == 'mix') {
+        final v = await online.youtubeVideo(key, ref.id);
+        final lines = bestMixTracklist(v.description, v.comments);
+        if (lines.isEmpty) {
+          throw PlaylistException(
+            'No tracklist found: the video\'s description and top comments '
+            'have no timestamped "0:00 Artist - Title" lines.',
+          );
+        }
+        return (
+          ref,
+          RemotePlaylist(v.title, [
+            for (final l in lines)
+              RemoteTrack(title: l.title, artist: l.artist),
+          ]),
+        );
+      }
       final pl = ref.source == 'spotify'
           ? await online.spotifyPlaylist(key, ref.kind, ref.id)
           : await online.youtubePlaylist(key, ref.id);

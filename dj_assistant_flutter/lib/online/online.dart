@@ -130,6 +130,11 @@ abstract class Online {
   Future<RemotePlaylist> youtubePlaylist(String apiKey, String id) async =>
       _na('YouTube playlists');
 
+  /// A YouTube video's title, description and most relevant comments (for
+  /// a DJ mix's tracklist).
+  Future<RemoteVideo> youtubeVideo(String apiKey, String id) async =>
+      _na('YouTube videos');
+
   /// Downloads [url] into [dest], resuming what is there. [progress] gets the
   /// bytes in the file and returns false to stop.
   Future<void> download(
@@ -158,6 +163,12 @@ class RemoteTrack {
 }
 
 /// A playlist or album read from Spotify or YouTube (names only: no audio).
+class RemoteVideo {
+  const RemoteVideo(this.title, this.description, [this.comments = const []]);
+  final String title, description;
+  final List<String> comments;
+}
+
 class RemotePlaylist {
   const RemotePlaylist(this.name, this.tracks);
   final String name;

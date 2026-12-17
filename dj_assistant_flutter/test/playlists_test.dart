@@ -40,6 +40,17 @@ class FakePlaylists extends Online {
   }
 
   @override
+  Future<RemoteVideo> youtubeVideo(String apiKey, String id) async {
+    asked.add('video:$id');
+    return const RemoteVideo(
+      'Sunday Session Mix 2026',
+      'My sunday session!\n\nTracklist:\n00:00 Lagos Lights - Sunrise Groove\n'
+          '04:12 ID - ID\n08:30 Not Owned - Somebody\n'
+          '12:01 Third Artist - Third Song (Extended Mix)\nFollow me on IG',
+    );
+  }
+
+  @override
   Future<RemotePlaylist> youtubePlaylist(String apiKey, String id) async =>
       const RemotePlaylist('YT mix', [
         RemoteTrack(title: 'Lagos Lights - Sunrise Groove (Official Video)'),
@@ -75,6 +86,15 @@ void main() {
         expect(parsePlaylistLink(l)?.source, 'youtube', reason: l);
       }
       expect(parsePlaylistLink('https://www.youtube.com/watch?v=abc'), isNull);
+      for (final l in [
+        'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        'https://youtu.be/dQw4w9WgXcQ?t=42',
+        'https://www.youtube.com/live/dQw4w9WgXcQ',
+        'm.youtube.com/watch?v=dQw4w9WgXcQ&feature=share',
+      ]) {
+        final r = parsePlaylistLink(l);
+        expect((r?.kind, r?.id), ('mix', 'dQw4w9WgXcQ'), reason: l);
+      }
       expect(parsePlaylistLink('https://example.com/playlist/x'), isNull);
     });
 
@@ -252,6 +272,22 @@ void main() {
         pc.importLink('https://example.com/x', online, secrets),
         throwsA(isA<PlaylistException>()),
       );
+    });
+
+    test('a YouTube DJ mix becomes a crate from its tracklist', () async {
+      SettingsService(cat, secrets)
+        ..setSecret('youtube', 'yt-key')
+        ..setService('youtube', true);
+      final pc = PlaylistCrates(cat, serato: () => SeratoLibrary(serato.path));
+      final r = await pc.importLink(
+        'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        online,
+        secrets,
+      );
+      expect(online.asked.single, 'video:dQw4w9WgXcQ');
+      expect(r.total, 3); // "ID - ID" is left out
+      expect(r.matchedIds, hasLength(1));
+      expect(CratesService(cat).get(r.crateId).name, 'Sunday Session Mix 2026');
     });
 
     test('a Spotify playlist becomes a crate and a Serato crate; missing songs fill in later', () async {
