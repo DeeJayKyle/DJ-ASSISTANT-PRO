@@ -27,8 +27,9 @@ const geminiApiBase = 'https://generativelanguage.googleapis.com/v1beta';
 /// recommended sizes and keeps a big library's vectors in memory).
 const embeddingDimensions = 768;
 
-/// Tracks per Judge request (the plan's 25–40).
-const reconcileBatchSize = 30;
+/// Tracks per Judge request: about 150 output tokens each, so 60 stay far
+/// below the answer limit while halving the requests of 30.
+const reconcileBatchSize = 60;
 
 class GeminiException implements Exception {
   GeminiException(this.message, {this.retryable = false, this.status});
@@ -439,6 +440,10 @@ class GeminiCloudService implements GeminiCloud {
   final Duration baseDelay, timeout;
   final http.Client _web;
 
+  /// Called on every busy answer (HTTP 429), before the retry, so the crew
+  /// can send fewer requests at once (see AdaptiveLimiter).
+  void Function()? onThrottle;
+
   static http.Client _defaultClient() {
     final c = HttpClient()
       ..userAgent = userAgent
@@ -459,6 +464,7 @@ class GeminiCloudService implements GeminiCloud {
       try {
         return await _postOnce(modelId, method, body);
       } on GeminiException catch (e) {
+        if (e.status == 429) onThrottle?.call();
         if (!e.retryable || attempt >= retries) rethrow;
         await Future<void>.delayed(wait);
         wait *= 2;

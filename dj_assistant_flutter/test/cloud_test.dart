@@ -101,6 +101,27 @@ class FakeSnippets implements SnippetSource {
   }
 }
 
+/// Deezer that knows every song, a little slowly, and counts its calls in
+/// the job's isolate (reported through the crew's own report).
+class SlowDeezer extends Online {
+  @override
+  Future<List<CatalogMatch>> deezerLookup(String artist, String title) async {
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    return [
+      CatalogMatch(
+        source: 'Deezer',
+        title: title,
+        artist: artist,
+        album: 'Coastline',
+        releaseDate: '2014-03-04',
+        label: 'Harbour Records',
+      ),
+    ];
+  }
+}
+
+Online slowDeezer() => SlowDeezer();
+
 GeminiCloud fakeGemini(String key) => FakeGemini();
 SnippetSource fakeSnippets() => FakeSnippets();
 Online noOnline() => NoOnline();
@@ -111,12 +132,13 @@ Future<JobState> runCrew(
   JobsController jobs,
   String db,
   String dir,
-  Secrets secrets,
-) => jobs.start(
+  Secrets secrets, {
+  Online Function() makeOnline = noOnline,
+}) => jobs.start(
   'online',
   cloudCrewJob(
     CrewPlan(dbPath: db, dataDir: dir),
-    makeOnline: noOnline,
+    makeOnline: makeOnline,
     makeSecrets: () => secrets,
     makeGemini: fakeGemini,
     makeSnippets: fakeSnippets,
@@ -683,5 +705,55 @@ void main() {
       ).isEmpty,
       isTrue,
     );
+  });
+
+  test('the crew pipeline: Librarian, Gemini and the Judge together', () async {
+    final music = copyLibrary();
+    final app = AppSession(
+      dbPath: p.join(music.parent.path, 'catalogue.sqlite3'),
+      online: NoOnline(),
+      secrets: MemorySecrets(),
+      onlineFactory: slowDeezer,
+      geminiFactory: fakeGemini,
+      snippetFactory: fakeSnippets,
+    );
+    addTearDown(() async {
+      await app.close();
+      music.parent.deleteSync(recursive: true);
+    });
+    app.roots.add(music.path);
+    await runScan(app.cat);
+    app.settings
+      ..setSecret('gemini', 'AIzaTest')
+      ..setService('gemini', true)
+      ..setService('deezer', true)
+      ..set('cloud_apply_mode', 'review');
+    final st = await runCrew(
+      app.jobs,
+      app.dbPath,
+      app.dataDir,
+      app.secrets,
+      makeOnline: slowDeezer,
+    );
+    expect(st.state, 'completed', reason: '${st.message}');
+    final report = lastAnalyseReport(app.cat)!;
+    expect(report['judged'] as int, greaterThan(0));
+    expect('${report['summary']}', contains('service(s) found candidates'));
+    // the Librarian's answers are kept for the next run
+    final kept =
+        app.cat.db
+                .select('SELECT COUNT(*) AS n FROM metadata_lookup_cache')
+                .first['n']
+            as int;
+    expect(kept, greaterThan(0));
+    final again = await runCrew(
+      app.jobs,
+      app.dbPath,
+      app.dataDir,
+      app.secrets,
+      makeOnline: slowDeezer,
+    );
+    expect(again.state, 'completed');
+    expect(lastAnalyseReport(app.cat)!['analysed'] ?? 0, 0);
   });
 }

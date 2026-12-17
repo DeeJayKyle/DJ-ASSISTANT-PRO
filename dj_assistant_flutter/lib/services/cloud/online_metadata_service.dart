@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 
 import '../../core/catalogue.dart';
 import '../../core/settings.dart';
+import '../../core/text.dart';
 import '../../online/online.dart';
 import '../../online/parsers.dart' show camelotOf;
 
@@ -42,6 +44,26 @@ class MetadataCandidate {
     'isrc': ?isrc,
   };
 
+  static MetadataCandidate? fromJson(Object? j) {
+    if (j is! Map) return null;
+    final t = j['title'], a = j['artist'], pr = j['provider'];
+    if (t is! String || a is! String || pr is! String) return null;
+    final d = j['duration_sec'];
+    return MetadataCandidate(
+      provider: pr,
+      title: t,
+      artist: a,
+      album: j['album'] as String?,
+      year: (j['year'] as num?)?.toInt(),
+      label: j['label'] as String?,
+      genres: [for (final g in (j['genres'] as List? ?? const [])) '$g'],
+      bpm: (j['bpm'] as num?)?.toDouble(),
+      camelotKey: j['camelot_key'] as String?,
+      durationMs: d is num ? (d * 1000).round() : null,
+      isrc: j['isrc'] as String?,
+    );
+  }
+
   static int? yearOf(String? date) {
     if (date == null || date.length < 4) return null;
     final y = int.tryParse(date.substring(0, 4));
@@ -80,11 +102,65 @@ const metadataProviders = ['musicbrainz', 'deezer', 'getsongbpm', 'lastfm'];
 
 /// Result of asking every enabled provider about one track.
 class LookupResult {
-  const LookupResult(this.candidates, this.errors);
+  const LookupResult(this.candidates, this.errors, {this.cached = false});
   final List<MetadataCandidate> candidates;
 
   /// Provider → plain-language error, for those that failed.
   final Map<String, String> errors;
+
+  /// Answered from [LookupCache] with no request.
+  final bool cached;
+}
+
+/// The Librarian's answers by artist and title, in the catalogue: a re-run,
+/// a resumed run and every copy of a song ask no service again. An answer
+/// is reused for [maxAge] and only while the same services are switched on.
+class LookupCache {
+  LookupCache(this.cat, {this.maxAge = const Duration(days: 120)});
+  final Catalogue cat;
+  final Duration maxAge;
+
+  static String keyOf(String artist, String title) =>
+      '${baseArtist(artist)}|${baseTitle(title)}';
+
+  List<MetadataCandidate>? get(String key, String providers) {
+    final r = cat.db.select(
+      'SELECT candidates_json FROM metadata_lookup_cache '
+      'WHERE lookup_key=? AND providers=? AND fetched_at>?',
+      [key, providers, nowMs() - maxAge.inMilliseconds],
+    );
+    if (r.isEmpty) return null;
+    try {
+      return [
+        for (final j
+            in jsonDecode(r.first['candidates_json'] as String) as List)
+          ?MetadataCandidate.fromJson(j),
+      ];
+    } on Object {
+      return null;
+    }
+  }
+
+  void put(String key, String providers, List<MetadataCandidate> c) =>
+      cat.db.execute(
+        'INSERT OR REPLACE INTO metadata_lookup_cache '
+        '(lookup_key, providers, candidates_json, fetched_at) VALUES (?,?,?,?)',
+        [
+          key,
+          providers,
+          jsonEncode([for (final x in c) x.toJson()]),
+          nowMs(),
+        ],
+      );
+}
+
+/// Do the fast services' answers already settle year, album and label?
+/// When they do, MusicBrainz (one request a second) is not asked.
+bool settledWithoutMusicBrainz(List<MetadataCandidate> c) {
+  final years = {for (final x in c) ?x.year};
+  final hasAlbum = c.any((x) => (x.album ?? '').trim().isNotEmpty);
+  final hasLabel = c.any((x) => (x.label ?? '').trim().isNotEmpty);
+  return years.length == 1 && hasAlbum && hasLabel;
 }
 
 /// Asks the enabled, opt-in metadata services about a track, all at once.
@@ -121,6 +197,16 @@ class OnlineMetadataService {
   final Set<String> enabled;
   final int retries;
   final Duration baseDelay;
+
+  /// Ask MusicBrainz and GetSongBPM only when they add something (see
+  /// [lookup]). On by default: it is what makes big libraries fast.
+  bool whenNeeded = true;
+
+  /// Answers kept between runs (null: none).
+  LookupCache? cache;
+
+  /// The switched-on providers, as one cache key part.
+  String get providerKey => (enabled.toList()..sort()).join(',');
 
   bool get isEmpty => enabled.isEmpty;
 
@@ -181,22 +267,56 @@ class OnlineMetadataService {
     };
   }
 
-  /// Every enabled provider's candidates for [artist] – [title], asked
-  /// concurrently.
-  Future<LookupResult> lookup(String artist, String title) async {
+  /// The enabled providers' candidates for [artist] – [title].
+  ///
+  /// With [whenNeeded] on, the fast services (Deezer, Last.fm) are asked
+  /// first and together; GetSongBPM only when the track still lacks a BPM or
+  /// key ([needBpmKey]); MusicBrainz only when the others leave year, album
+  /// or label open or disagree. Answers are kept in [cache].
+  Future<LookupResult> lookup(
+    String artist,
+    String title, {
+    bool needBpmKey = true,
+  }) async {
     if (artist.trim().isEmpty || title.trim().isEmpty) {
       return const LookupResult([], {});
     }
+    final key = LookupCache.keyOf(artist, title);
+    if (cache?.get(key, providerKey) case final hit?) {
+      return LookupResult(hit, const {}, cached: true);
+    }
     final errors = <String, String>{};
-    final found = await Future.wait([
-      for (final p in metadataProviders)
-        if (enabled.contains(p))
-          _ask(p, artist, title).catchError((Object e) {
-            errors[p] = e is OnlineException ? e.message : '$e';
-            return const <MetadataCandidate>[];
-          }),
-    ]);
-    return LookupResult([for (final l in found) ...l], errors);
+    Future<List<MetadataCandidate>> ask(String p) =>
+        _ask(p, artist, title).catchError((Object e) {
+          errors[p] = e is OnlineException ? e.message : '$e';
+          return const <MetadataCandidate>[];
+        });
+    final List<MetadataCandidate> out;
+    if (!whenNeeded) {
+      out = [
+        for (final l in await Future.wait([
+          for (final p in metadataProviders)
+            if (enabled.contains(p)) ask(p),
+        ]))
+          ...l,
+      ];
+    } else {
+      final first = [
+        for (final p in const ['deezer', 'lastfm'])
+          if (enabled.contains(p)) p,
+        if (needBpmKey && enabled.contains('getsongbpm')) 'getsongbpm',
+      ];
+      out = [
+        for (final l in await Future.wait([for (final p in first) ask(p)]))
+          ...l,
+      ];
+      if (enabled.contains('musicbrainz') && !settledWithoutMusicBrainz(out)) {
+        out.addAll(await ask('musicbrainz'));
+      }
+    }
+    // a failed provider is asked again next run, so only clean answers stay
+    if (errors.isEmpty) cache?.put(key, providerKey, out);
+    return LookupResult(out, errors);
   }
 
   /// Last.fm's similar tracks for Discovery (empty when Last.fm is off).
