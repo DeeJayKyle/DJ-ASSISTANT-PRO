@@ -103,6 +103,7 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" *.exe *.zip SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
           else
+            # tag the commit that was built, not the default branch
             gh release create "$TAG" *.exe *.zip SHA256SUMS.txt --title "DJ Assistant ${TAG#v}" \
-              --generate-notes --repo "$GITHUB_REPOSITORY"
+              --target "$GITHUB_SHA" --generate-notes --repo "$GITHUB_REPOSITORY"
           fi
