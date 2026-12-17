@@ -442,4 +442,13 @@ CREATE TABLE playlist_links (
     added_at INTEGER NOT NULL
 );
 ''',
+  // 3.1: which tracks were checked for cover art, so each file is read once.
+  r'''
+CREATE TABLE cover_art (
+    track_id INTEGER PRIMARY KEY,
+    status TEXT NOT NULL,
+    detail TEXT,
+    checked_at INTEGER NOT NULL
+);
+''',
 ];

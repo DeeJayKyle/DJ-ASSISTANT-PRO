@@ -31,6 +31,7 @@ import '../online/http_online.dart';
 import '../online/online.dart';
 import '../services/cloud/audio_snippet_service.dart';
 import '../services/cloud/cloud_crew.dart';
+import '../services/cloud/cover_art.dart';
 import '../services/cloud/gemini_cloud_service.dart';
 import '../services/cloud/playlists.dart';
 
@@ -257,6 +258,20 @@ class AppSession {
         makeSecrets: () => store ?? platformSecrets(),
         makeGemini: geminiFactory,
         makeSnippets: snippetFactory,
+      ),
+    );
+  }
+
+  /// Adds the release cover to every file in the library that has none.
+  Map<String, Object?> startCoverArt() {
+    final store = secrets is MemorySecrets ? secrets : null;
+    return _launch(
+      'cover_art',
+      coverArtJob(
+        dbPath,
+        dataDir,
+        makeOnline: onlineFactory,
+        makeSecrets: () => store ?? platformSecrets(),
       ),
     );
   }

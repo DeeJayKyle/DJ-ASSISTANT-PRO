@@ -272,7 +272,9 @@ Map<String, String> _id3Current(_Id3? tag) {
 
 bool _isEditedFrame(_Frame f, Iterable<String> edited) {
   for (final k in edited) {
-    if (k == 'comment') {
+    if (k == 'artwork') {
+      if (f.id == 'APIC') return true;
+    } else if (k == 'comment') {
       final c = _comment(f);
       if (c != null && c.$1.isEmpty) return true;
     } else if ((_id3Ids[k] ?? const []).contains(f.id)) {
@@ -282,10 +284,31 @@ bool _isEditedFrame(_Frame f, Iterable<String> edited) {
   return false;
 }
 
-Uint8List _writeId3(Uint8List file, Map<String, String?> changes) {
+Uint8List _writeId3(
+  Uint8List file,
+  Map<String, String?> changes, [
+  Uint8List? artwork,
+]) {
   final old = _parseId3(file);
   final major = old?.major ?? 4;
   final frames = List<_Frame>.of(old?.frames ?? const []);
+  if (artwork != null && !frames.any((f) => f.id == 'APIC')) {
+    // front cover, no description, latin-1 MIME type
+    frames.add(
+      _Frame(
+        'APIC',
+        0,
+        Uint8List.fromList([
+          0,
+          ...latin1.encode(imageMime(artwork) ?? _fail('not an image')),
+          0,
+          3,
+          0,
+          ...artwork,
+        ]),
+      ),
+    );
+  }
   for (final e in changes.entries) {
     final k = e.key, v = e.value;
     late final String id;
@@ -438,8 +461,19 @@ Map<String, String> _flacCurrent(List<_Block> blocks) {
   return m;
 }
 
-Uint8List _writeFlac(Uint8List file, Map<String, String?> changes) {
+Uint8List _writeFlac(
+  Uint8List file,
+  Map<String, String?> changes, [
+  Uint8List? artwork,
+]) {
   final (blocks, audioStart) = _parseFlac(file);
+  var added = 0;
+  if (artwork != null && !blocks.any((b) => b.type == 6)) {
+    final pic = _flacPicture(artwork);
+    final at = blocks.indexWhere((b) => b.type == 1);
+    blocks.insert(at < 0 ? blocks.length : at, _Block(6, pic));
+    added = pic.length + 4;
+  }
   var vc = blocks.where((b) => b.type == 4).firstOrNull;
   final oldVcLen = vc == null
       ? -4
@@ -480,7 +514,7 @@ Uint8List _writeFlac(Uint8List file, Map<String, String?> changes) {
     _fail('The comments would be too large for a FLAC block.');
   }
   // Keep the audio where it is by resizing the padding block, when there is one.
-  final delta = vc.data.length - oldVcLen;
+  final delta = vc.data.length - oldVcLen + added;
   final pad = blocks.where((b) => b.type == 1).firstOrNull;
   if (pad != null && pad.data.length - delta >= 0) {
     pad.data = Uint8List(pad.data.length - delta);
@@ -509,6 +543,7 @@ List<String> _flacUntouched(List<_Block> blocks, Iterable<String> edited) {
   final keys = {for (final k in edited) _vorbisKeys[k]};
   final out = <String>[];
   for (final b in blocks) {
+    if (b.type == 6 && edited.contains('artwork')) continue;
     if (b.type == 4) {
       final (vendor, entries) = _parseVorbis(b.data);
       out.add('vendor|${_sha(vendor)}');
@@ -520,6 +555,31 @@ List<String> _flacUntouched(List<_Block> blocks, Iterable<String> edited) {
     }
   }
   return out..sort();
+}
+
+/// A FLAC PICTURE block body: front cover, MIME type, no description, the
+/// image's size (0 when unknown), then the image.
+Uint8List _flacPicture(Uint8List image) {
+  final mime = latin1.encode(imageMime(image) ?? _fail('not an image'));
+  final (w, h) = imageSize(image) ?? (0, 0);
+  final bd = BytesBuilder();
+  final x = ByteData(4);
+  void u32(int v) {
+    x.setUint32(0, v);
+    bd.add(x.buffer.asUint8List(0, 4));
+  }
+
+  u32(3);
+  u32(mime.length);
+  bd.add(mime);
+  u32(0);
+  u32(w);
+  u32(h);
+  u32(24);
+  u32(0);
+  u32(image.length);
+  bd.add(image);
+  return bd.takeBytes();
 }
 
 // ============================================================== MP4
@@ -724,10 +784,18 @@ Uint8List _box(String type, List<int> body) {
   ]);
 }
 
-bool _isEditedItem(String type, Iterable<String> edited) =>
-    edited.any((k) => _mp4Atoms[k] == type || (k == 'genre' && type == 'gnre'));
+bool _isEditedItem(String type, Iterable<String> edited) => edited.any(
+  (k) =>
+      _mp4Atoms[k] == type ||
+      (k == 'genre' && type == 'gnre') ||
+      (k == 'artwork' && type == 'covr'),
+);
 
-Uint8List _writeMp4(Uint8List file, Map<String, String?> changes) {
+Uint8List _writeMp4(
+  Uint8List file,
+  Map<String, String?> changes, [
+  Uint8List? artwork,
+]) {
   final edits = {
     for (final e in changes.entries)
       if (_mp4Atoms.containsKey(e.key)) e.key: e.value,
@@ -736,6 +804,16 @@ Uint8List _writeMp4(Uint8List file, Map<String, String?> changes) {
   // New ilst body: untouched items verbatim (in order), edited ones replaced in place.
   final items = ilst == null ? <_Atom>[] : _atoms(file, ilst.body, ilst.end);
   final body = BytesBuilder();
+  if (artwork != null && !items.any((it) => it.type == 'covr')) {
+    // data type 13 is JPEG, 14 PNG
+    final png = imageMime(artwork) == 'image/png';
+    body.add(
+      _box(
+        'covr',
+        _box('data', [0, 0, 0, png ? 14 : 13, 0, 0, 0, 0, ...artwork]),
+      ),
+    );
+  }
   final written = <String>{};
   for (final it in items) {
     if (_isEditedItem(it.type, edits.keys)) {
@@ -920,6 +998,81 @@ void writeTagsInPlace(String path, String kind, Map<String, String?> changes) {
     'mp3' => _writeId3(b, changes),
     'flac' => _writeFlac(b, changes),
     'm4a' => _writeMp4(b, changes),
+    _ => _fail('unsupported format'),
+  };
+  final raf = f.openSync(mode: FileMode.writeOnly);
+  try {
+    raf.truncateSync(0);
+    raf.writeFromSync(out);
+    raf.flushSync();
+  } finally {
+    raf.closeSync();
+  }
+}
+
+/// 'image/jpeg' or 'image/png' from the first bytes, else null.
+String? imageMime(List<int> b) {
+  if (b.length > 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) {
+    return 'image/jpeg';
+  }
+  if (b.length > 8 &&
+      b[0] == 0x89 &&
+      b[1] == 0x50 &&
+      b[2] == 0x4E &&
+      b[3] == 0x47) {
+    return 'image/png';
+  }
+  return null;
+}
+
+/// Width and height of a JPEG or PNG, or null.
+(int, int)? imageSize(Uint8List b) {
+  if (imageMime(b) == 'image/png' && b.length >= 24) {
+    final d = ByteData.sublistView(b);
+    return (d.getUint32(16), d.getUint32(20));
+  }
+  if (imageMime(b) != 'image/jpeg') return null;
+  var i = 2;
+  while (i + 9 < b.length) {
+    if (b[i] != 0xFF) return null;
+    final m = b[i + 1];
+    final len = (b[i + 2] << 8) | b[i + 3];
+    // start-of-frame markers carry the size
+    if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
+      return ((b[i + 7] << 8) | b[i + 8], (b[i + 5] << 8) | b[i + 6]);
+    }
+    i += 2 + len;
+  }
+  return null;
+}
+
+/// Does the file already carry a picture (cover art)?
+bool hasArtwork(String path, String kind) {
+  final b = File(path).readAsBytesSync();
+  return switch (kind) {
+    'mp3' => _parseId3(b)?.frames.any((f) => f.id == 'APIC') ?? false,
+    'flac' => _parseFlac(b).$1.any((x) => x.type == 6),
+    'm4a' => () {
+      final (_, _, _, ilst) = _mp4Path(b);
+      return ilst != null &&
+          _atoms(b, ilst.body, ilst.end).any((a) => a.type == 'covr');
+    }(),
+    _ => false,
+  };
+}
+
+/// Adds [image] (JPEG or PNG) as the front cover of the file at [path], in
+/// place, when it has no picture yet (an existing one is never replaced).
+/// Every other tag item and the audio stay byte for byte. Call only on a
+/// temporary copy.
+void addArtworkInPlace(String path, String kind, Uint8List image) {
+  if (imageMime(image) == null) _fail('not a JPEG or PNG image');
+  final f = File(path);
+  final b = f.readAsBytesSync();
+  final out = switch (kind) {
+    'mp3' => _writeId3(b, const {}, image),
+    'flac' => _writeFlac(b, const {}, image),
+    'm4a' => _writeMp4(b, const {}, image),
     _ => _fail('unsupported format'),
   };
   final raf = f.openSync(mode: FileMode.writeOnly);

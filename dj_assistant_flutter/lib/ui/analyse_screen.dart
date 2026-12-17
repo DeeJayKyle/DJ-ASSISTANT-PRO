@@ -231,6 +231,20 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
             icon: const Icon(Icons.cloud_sync_outlined),
             label: const Text('Analyse'),
           ),
+          Tooltip(
+            message: 'Adds the release cover to every song whose file has no picture. A picture already in a file is never replaced.',
+            child: OutlinedButton.icon(
+              onPressed: live || s.jobs.running('cover_art')
+                  ? null
+                  : () => guard(
+                      s.startCoverArt,
+                      done: 'Looking for missing cover art in the background…',
+                      bump: ref,
+                    ),
+              icon: const Icon(Icons.image_outlined),
+              label: const Text('Add missing cover art'),
+            ),
+          ),
           if (live) ...[
             OutlinedButton.icon(
               onPressed: () => s.jobs.pause('online', !paused),

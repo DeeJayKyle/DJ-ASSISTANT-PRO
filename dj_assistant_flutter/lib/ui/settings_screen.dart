@@ -127,6 +127,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   sub: 'DJ Assistant looks after your library by itself: it watches your music folders, analyses new songs, applies confident fixes (a title or artist that is already filled is never replaced without your review), fills empty fields from file names, and keeps playlist crates up to date. Every automatic change can be undone below.',
                 ),
                 sw(
+                  'auto_artwork',
+                  'Add missing cover art',
+                  sub: 'Songs whose files have no picture get the release cover found by the online analysers (Deezer, Apple, Discogs). A picture already in a file is never replaced. Needs writing to music files to be on.',
+                ),
+                sw(
                   'auto_prep',
                   'Analyse new songs automatically',
                   sub: 'After every scan, new songs get their artist and title from the file name if missing, BPM and key from Serato, then genre, year, album and label from the online analysers (majority wins), written into the files.',

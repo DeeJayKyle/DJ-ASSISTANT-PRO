@@ -13,12 +13,14 @@ import '../../core/cloud_cache.dart';
 import '../../core/embeddings.dart';
 import '../../core/file_sync.dart';
 import '../../core/jobs.dart';
+import '../../core/safe_write.dart';
 import '../../core/serato_library.dart';
 import '../../core/serato_sync.dart';
 import '../../core/settings.dart';
 import '../../core/suggestions.dart';
 import '../../online/online.dart';
 import 'audio_snippet_service.dart';
+import 'cover_art.dart';
 import 'gemini_cloud_service.dart';
 import 'online_metadata_service.dart';
 import 'throughput.dart';
@@ -672,6 +674,16 @@ JobBody cloudCrewJob(
       steps.add(
         'wrote $written file(s)${failed > 0 ? ' ($failed could not be written)' : ''}',
       );
+    }
+    // cover art for files with none, from the covers the Librarian found
+    if (autoCoverArtOn(cat) && !ctx.cancelled) {
+      final writer = SafeWriteService(cat, plan.dataDir);
+      final due = writer.enabled ? coverArtDue(cat, ids) : const <int>[];
+      if (due.isNotEmpty) {
+        ctx.message = '[4/4] Clerk: adding cover art…';
+        final art = await addMissingCovers(cat, lib.online, writer, due);
+        if (art.summary.isNotEmpty) steps.add(art.summary);
+      }
     }
     if (seratoSyncQueued(cat) > 0) {
       ctx.message = "[4/4] Clerk: updating Serato's library…";
