@@ -59,7 +59,7 @@ class SettingsService {
     }
     return {
       'low_bitrate_kbps': LibraryService(cat).lowBitrateKbps,
-      'theme': cat.getSetting('theme') ?? 'dark',
+      'theme': cat.getSetting('theme') ?? 'system',
       'privacy_acknowledged': _flag('privacy_acknowledged', false),
       'sync_to_files': _flag('sync_to_files', true),
       'write_backups': _flag('write_backups', true),
@@ -70,9 +70,9 @@ class SettingsService {
       'auto_transcode_check': _flag('auto_transcode_check', autopilotOn(cat)),
       'auto_update': _flag('auto_update', true),
       'auto_install_update': _flag('auto_install_update', true),
-      'surface': cat.getSetting('surface') ?? 'glass',
+      'surface': cat.getSetting('surface') ?? 'solid',
       'motion': cat.getSetting('motion') ?? 'full',
-      'accent': cat.getSetting('accent') ?? 'mint',
+      'accent': cat.getSetting('accent') ?? 'blue',
       'key_notation': cat.getSetting('key_notation') ?? 'camelot',
       'premium_ui': _flag('premium_ui', false),
       'auto_prep': autoPrepEnabled(cat),
@@ -125,7 +125,11 @@ class SettingsService {
         }
         cat.setSetting(key, '$v');
       case 'theme':
-        choice(['dark', 'light'], 'theme must be dark or light');
+        choice([
+          'system',
+          'dark',
+          'light',
+        ], 'theme must be system, dark or light');
       case 'surface':
         choice(['glass', 'solid'], 'unknown surface style');
       case 'motion':
@@ -136,6 +140,7 @@ class SettingsService {
         cat.setSetting(key, s().trim());
       case 'accent':
         choice([
+          'blue',
           'mint',
           'cyan',
           'violet',

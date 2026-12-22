@@ -12,7 +12,7 @@ import 'online.dart';
 import 'parsers.dart';
 import 'youtube_music.dart';
 
-const appVersion = '3.1.0';
+const appVersion = '3.2.0';
 const userAgent =
     'DJAssistant/$appVersion ( https://github.com/DeeJayKyle/DJ-ASSISTANT-PRO )';
 

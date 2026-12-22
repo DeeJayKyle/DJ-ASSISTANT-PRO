@@ -7,7 +7,9 @@ import 'package:dj_assistant/core/roots.dart';
 import 'package:dj_assistant/core/scanner.dart';
 import 'package:dj_assistant/main.dart';
 import 'package:dj_assistant/online/online.dart';
+import 'package:dj_assistant/services/files/file_tools.dart';
 import 'package:dj_assistant/ui/state.dart';
+import 'package:dj_assistant/ui/tools_state.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -31,8 +33,14 @@ const pages = [
   'discovery',
   'health',
   'activity',
+  'import',
+  'clean',
+  'rename',
+  'convert',
+  'folders',
   'settings',
   'backups',
+  'history',
 ];
 const sizes = {
   // Small laptops at 125–150% scaling, and a narrow window (the assistant
@@ -141,6 +149,18 @@ void main() {
           ),
         ),
       );
+      // Rename, Genre folders and Duplicates show a real preview
+      final tools = container.read(toolsProvider.notifier);
+      await tester.runAsync(() async {
+        for (final tool in [
+          FileTool.rename,
+          FileTool.genreFolders,
+          FileTool.duplicates,
+        ]) {
+          await tools.plan(tool, PlanRequest(tool));
+          expect(container.read(toolsProvider)[tool]!.plan, isNotNull);
+        }
+      });
       final problems = <String>[];
       for (final MapEntry(key: sizeName, value: size) in sizes.entries) {
         tester.view.physicalSize = size;

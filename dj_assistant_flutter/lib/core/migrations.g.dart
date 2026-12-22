@@ -461,12 +461,12 @@ CREATE TABLE transcode_check (
     checked_at INTEGER NOT NULL
 );
 ''',
-  // 4.0: tracks checked by the services used until 3.1 have not been seen by
+  // 3.2: tracks checked by the services used until 3.1 have not been seen by
   // the new tag sources yet.
   r'''
 DELETE FROM catalog_checked;
 ''',
-  // 4.0: what the file tools did (each run is a batch of steps, undoable),
+  // 3.2: what the file tools did (each run is a batch of steps, undoable),
   // and the Serato links that must follow files that moved.
   r'''
 CREATE TABLE tool_batches (

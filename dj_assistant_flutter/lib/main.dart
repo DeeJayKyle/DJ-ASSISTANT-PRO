@@ -86,16 +86,22 @@ class _DjAssistantAppState extends ConsumerState<DjAssistantApp> {
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsProvider);
-    final light = settings['theme'] == 'light';
+    ThemeData theme({required bool light}) => djTheme(
+      light: light,
+      accent: '${settings['accent'] ?? 'blue'}',
+      glass: settings['surface'] == 'glass',
+    );
     return MaterialApp(
       title: 'DJ Assistant',
       debugShowCheckedModeBanner: false,
       scaffoldMessengerKey: messengerKey,
-      theme: djTheme(
-        light: light,
-        accent: '${settings['accent'] ?? 'mint'}',
-        glass: settings['surface'] != 'solid',
-      ),
+      theme: theme(light: true),
+      darkTheme: theme(light: false),
+      themeMode: switch (settings['theme']) {
+        'light' => ThemeMode.light,
+        'dark' => ThemeMode.dark,
+        _ => ThemeMode.system,
+      },
       themeAnimationDuration: settings['motion'] == 'reduced'
           ? Duration.zero
           : const Duration(milliseconds: Motion.baseMs),

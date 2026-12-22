@@ -64,7 +64,7 @@ const homePage = HubTab(
   Icons.dashboard_outlined,
   hint: 'Overview of your library with a link to everything. Ctrl+0',
 );
-const homeDark = Color(0xFF5EEAD4), homeLight = Color(0xFF0F766E);
+const homeDark = Color(0xFF6A8FFF), homeLight = Color(0xFF2F5CE6);
 
 Color homeColor(BuildContext context) =>
     Theme.of(context).brightness == Brightness.light ? homeLight : homeDark;
@@ -147,8 +147,8 @@ const hubs = <Hub>[
         'Duplicates',
         Icons.content_copy_outlined,
         hint:
-            'Tracks that sound the same (Gemini Embedding vectors), and '
-            'tracks that fit a crate.',
+            'Songs saved twice: keep the best copy and trash the rest. Also '
+            'tracks that sound the same, and tracks that fit a crate.',
         related: ['discovery', 'analyse'],
       ),
       HubTab(
@@ -176,6 +176,45 @@ const hubs = <Hub>[
         hint: 'Add music folders and scan them. New songs are tagged automatically.',
         related: ['analyse', 'health'],
       ),
+      HubTab(
+        'import',
+        'Import',
+        Icons.download_outlined,
+        pageTitle: 'Import music',
+        hint: 'Copy new music into your library with clean names, then tag it.',
+        related: ['clean'],
+      ),
+      HubTab(
+        'clean',
+        'Clean up',
+        Icons.cleaning_services_outlined,
+        pageTitle: 'Clean up source folder',
+        hint: 'Trash the files in a downloads folder that your library already has.',
+        related: ['import', 'history'],
+      ),
+      HubTab(
+        'rename',
+        'Rename',
+        Icons.drive_file_rename_outline,
+        pageTitle: 'Batch rename',
+        hint: 'Give files clean “Artist - Title (Mix)” names. Serato follows.',
+        related: ['history'],
+      ),
+      HubTab(
+        'convert',
+        'Convert',
+        Icons.swap_horiz,
+        pageTitle: 'Convert FLAC to MP3',
+        hint: 'Turn FLAC files into 320 kbps MP3s with tags and covers.',
+        related: ['history'],
+      ),
+      HubTab(
+        'folders',
+        'Genre folders',
+        Icons.folder_copy_outlined,
+        hint: 'Sort your library into one folder per genre. Serato follows.',
+        related: ['history'],
+      ),
     ],
   ),
   Hub(
@@ -202,6 +241,13 @@ const hubs = <Hub>[
             "ZIPs of Serato's crates and library, taken before every change. "
             'Restore puts one back.',
         related: ['serato'],
+      ),
+      HubTab(
+        'history',
+        'History & trash',
+        Icons.delete_sweep_outlined,
+        hint: 'Undo what the file tools did, and empty the trash.',
+        related: ['suggestions'],
       ),
     ],
   ),
@@ -309,8 +355,8 @@ class HubTabs extends StatelessWidget {
                         hoverColor: t.tint(c, 0.12),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: Space.x4,
-                            vertical: Space.x2,
+                            horizontal: Space.x3,
+                            vertical: Space.x1 + 2,
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,

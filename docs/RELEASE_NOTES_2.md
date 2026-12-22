@@ -1,3 +1,26 @@
+DJ Assistant 3.2.0
+
+**New tag sources**
+- Google Search, YouTube Music and YouTube are asked at the same time. The first with a genre and a year tags the song.
+- Whatever YouTube can't fix, Google does: a second, thorough search for every tag that is still missing.
+- They replace Deezer, iTunes, MusicBrainz, Discogs, Last.fm and GetSongBPM, whose saved API keys are deleted. Tags you already have stay.
+- Turn the new sources on from the checklist on Home. Google Search needs your Gemini API key.
+- **In Automatic mode, genre and year are replaced, including ones you typed.** Artist and title change only on sure matches. Undo everything under Changes, or choose *Review first* on the Analyse page.
+- BPM and key now come only from Serato and your file tags. Values you already have stay.
+
+**File tools**
+- Import music, Clean up source folder, Remove duplicates, Batch rename, Genre folders, and Convert FLAC to MP3.
+- Each shows a preview with a tick per file, asks before it starts, and can be undone under *History & trash*.
+- Serato's crates and library follow files that move. Close Serato DJ first; a backup is made every time.
+- Removed files go to a trash folder on the same drive. Only you empty it.
+
+**New look**
+- Charcoal or light, blue accent, and the theme can follow Windows. Your own accent stays if you chose one.
+- Home has the tools, a setup checklist and your overview. The bottom bar shows running work with Cancel, and an activity log.
+- Drop a folder on the window to import it.
+
+Try the file tools on a copy of your music first.
+
 DJ Assistant 2.7.0
 
 **Analyse is much faster on big libraries**

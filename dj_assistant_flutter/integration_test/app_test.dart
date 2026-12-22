@@ -31,8 +31,14 @@ const pages = [
   'discovery',
   'health',
   'activity',
+  'import',
+  'clean',
+  'rename',
+  'convert',
+  'folders',
   'settings',
   'backups',
+  'history',
 ];
 
 void main() {
@@ -105,6 +111,36 @@ void main() {
       await shot(page.replaceAll(':', '-'));
     }
 
+    // a file tool from start to finish: preview, confirm, result, undo
+    Set<String> files() => {
+      for (final f in lib.listSync(recursive: true).whereType<File>())
+        p.relative(f.path, from: lib.path),
+    };
+    Future<void> until(Finder f) async {
+      for (var i = 0; i < 100 && f.evaluate().isEmpty; i++) {
+        await wait(200);
+      }
+      expect(f, findsWidgets);
+    }
+
+    final before = files();
+    container.read(viewProvider.notifier).go('rename');
+    await wait(500);
+    await tester.tap(find.text('Preview'));
+    await until(find.textContaining(RegExp(r'^Rename \d+…$')));
+    await shot('rename-preview');
+    await tester.tap(find.textContaining(RegExp(r'^Rename \d+…$')));
+    await until(find.textContaining(RegExp(r'^Rename \d+$')));
+    await tester.tap(find.textContaining(RegExp(r'^Rename \d+$')));
+    await until(find.textContaining(RegExp(r'^Renamed \d+ files\.')));
+    await shot('rename-result');
+    expect(files(), isNot(before));
+    await tester.tap(find.text('Undo'));
+    for (var i = 0; i < 100 && files().difference(before).isNotEmpty; i++) {
+      await wait(200);
+    }
+    await wait(500);
+    expect(files(), before);
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox());

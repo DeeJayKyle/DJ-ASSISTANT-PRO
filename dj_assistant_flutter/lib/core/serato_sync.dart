@@ -1,6 +1,7 @@
 import 'catalogue.dart';
 import 'file_sync.dart' show groupingText, groupingToComment;
 import 'keys.dart';
+import 'file_ops.dart' show flushSeratoRelinks;
 import 'paths.dart';
 import 'serato_backup.dart';
 import 'serato_library.dart';
@@ -70,6 +71,13 @@ Map<String, String> seratoValuesFor(Catalogue cat, int id) {
   List<String> seratoDirs, {
   String? backupsDir,
 }) {
+  // files that moved first: the values below are looked up by path
+  final (_, _, wait) = flushSeratoRelinks(
+    cat,
+    seratoDirs,
+    backupsDir: backupsDir,
+  );
+  if (wait != null) return (0, 0, wait);
   _ensure(cat);
   final ids = [
     for (final r in cat.db.select('SELECT track_id FROM serato_sync_queue'))

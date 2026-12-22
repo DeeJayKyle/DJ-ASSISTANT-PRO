@@ -165,12 +165,13 @@ class _Lib {
       root = r['root'] as String,
       artist = '${r['artist'] ?? ''}'.trim(),
       title = '${r['title'] ?? ''}'.trim(),
+      album = '${r['album'] ?? ''}'.trim(),
       genre = r['genre'] as String?,
       size = r['file_size'] as int,
       bitrate = r['bitrate_kbps'] as int? ?? 0,
       durationMs = r['duration_ms'] as int?;
   final int id;
-  final String path, root, artist, title;
+  final String path, root, artist, title, album;
   final String? genre;
   final int size, bitrate;
   final int? durationMs;
@@ -182,6 +183,7 @@ List<_Lib> _library(Catalogue cat, [Set<int>? ids]) => [
   for (final r in cat.db.select(
     'SELECT t.id, t.path, r.path AS root, COALESCE(u.artist, t.artist) AS artist, '
     'COALESCE(u.title, t.title) AS title, COALESCE(u.genre, t.genre) AS genre, '
+    'COALESCE(u.album, t.album) AS album, '
     't.file_size, t.bitrate_kbps, t.duration_ms FROM tracks t '
     'JOIN library_roots r ON r.id=t.root_id '
     'LEFT JOIN track_user u ON u.track_id=t.id '
@@ -237,12 +239,20 @@ Map<_Key, _Lib> _byName(Iterable<_Lib> library) {
   return n == null ? ('', '') : (n.artist, n.title);
 }
 
+/// "Song (copy).mp3", "Song (1).mp3", "Copy of Song.mp3".
+final _copyName = RegExp(r'\bcop(y|ies)\b|\(\d\)\.\w+$', caseSensitive: false);
+
+/// Titles many albums have, so the same name is often another track.
+const _common = {'intro', 'outro', 'interlude', 'skit', 'prelude', 'untitled'};
+
 int _better(_Lib a, _Lib b) {
   var c = _formatRank(a.path).compareTo(_formatRank(b.path));
   if (c == 0) c = b.bitrate.compareTo(a.bitrate);
   // a file already sorted into a folder beats one loose in the library
   int loose(_Lib t) => pathKey(p.dirname(t.path)) == pathKey(t.root) ? 1 : 0;
   if (c == 0) c = loose(a).compareTo(loose(b));
+  int copy(_Lib t) => _copyName.hasMatch(t.path) ? 1 : 0;
+  if (c == 0) c = copy(a).compareTo(copy(b));
   if (c == 0) c = b.size.compareTo(a.size);
   return c != 0 ? c : a.path.length.compareTo(b.path.length);
 }
@@ -449,8 +459,12 @@ Future<FilePlan> planCleanSource(
   );
 }
 
-bool _lengthsDiffer(int? a, int? b) =>
-    a != null && b != null && (a - b).abs() > 8000;
+/// More than 8 seconds apart, or a tenth of a short track.
+bool _lengthsDiffer(int? a, int? b) {
+  if (a == null || b == null) return false;
+  final off = (a - b).abs();
+  return off > 8000 || (off > 1000 && off * 10 > a);
+}
 
 /// All but the best copy of each song.
 Future<FilePlan> planDuplicates(Catalogue cat, JobProgress ctx) async {
@@ -468,6 +482,11 @@ Future<FilePlan> planDuplicates(Catalogue cat, JobProgress ctx) async {
     if (!File(keep.path).existsSync()) continue;
     for (final t in copies.skip(1)) {
       final differ = _lengthsDiffer(t.durationMs, keep.durationMs);
+      // "Intro" of an album not known to be the same one
+      final otherAlbum =
+          _common.contains(t.title.toLowerCase()) &&
+          (t.album.isEmpty ||
+              t.album.toLowerCase() != keep.album.toLowerCase());
       steps.add(
         FileStep(
           from: t.path,
@@ -484,9 +503,11 @@ Future<FilePlan> planDuplicates(Catalogue cat, JobProgress ctx) async {
               ? 'The two files differ in length.'
               : g.fuzzy
               ? 'The names are only similar. Listen before you tick it.'
+              : otherAlbum
+              ? 'Many albums have a track with this name. It may be another one.'
               : null,
           size: t.size,
-          on: !differ && !g.fuzzy,
+          on: !differ && !g.fuzzy && !otherAlbum,
         ),
       );
     }
@@ -1019,6 +1040,22 @@ JobBody undoFilesJob(
     cat.close();
   }
 };
+
+/// Updates Serato after files moved while it was open.
+JobBody relinkJob(String dbPath, List<String> seratoDirs, String backupsDir) =>
+    (ctx) async {
+      final cat = Catalogue.open(dbPath);
+      try {
+        final (crates, tracks, wait) = flushSeratoRelinks(
+          cat,
+          seratoDirs,
+          backupsDir: backupsDir,
+        );
+        ctx.message = wait ?? 'Updated $crates crate(s), $tracks track(s).';
+      } finally {
+        cat.close();
+      }
+    };
 
 /// Deletes trashed files for good, in the background.
 JobBody emptyTrashJob(String dbPath, [int? batch]) => (ctx) async {

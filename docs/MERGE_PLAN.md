@@ -1,6 +1,6 @@
 # Merge plan: CrateMate into DJ Assistant Pro
 
-Status: **decisions made, nothing built yet.** Decided 22 December 2026.
+Status: **built in 3.2.0.** Decided 22 December 2026. This is the plan as approved; `ARCHITECTURE.md` describes the result.
 
 DJ Assistant Pro stays the app. It is Flutter/Dart; CrateMate is Python with a React window, so approved features are rebuilt in Dart, not copied in. CrateMate stays a separate, maintained app and its repository is not changed by this plan.
 

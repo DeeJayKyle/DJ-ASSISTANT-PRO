@@ -5,6 +5,7 @@ import '../core/crate_tree.dart';
 import '../core/file_sync.dart';
 import '../core/serato_sync.dart';
 import 'format.dart';
+import 'home_hero.dart';
 import 'hubs.dart';
 import 'state.dart';
 import 'theme.dart';
@@ -213,7 +214,17 @@ class HomeScreen extends ConsumerWidget {
 
     return PageFrame(
       title: 'Home',
-      child: BentoGrid(tiles: tiles),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const HomeHero(),
+          const SetupChecklist(),
+          gap,
+          const ToolCards(),
+          gap,
+          BentoGrid(tiles: tiles),
+        ],
+      ),
     );
   }
 }

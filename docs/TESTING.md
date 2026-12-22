@@ -1,10 +1,30 @@
 # Testing
 
+## DJ Assistant 3.2 (tag race and file tools)
+
+- `test/tag_sources_test.dart`: YouTube Music and Google parsers and matching, the race, the forced second Google search, quota handling, cache, statistics, and what may be replaced.
+- `test/file_tools_test.dart`: every tool's plan, run and undo on a real folder; Serato crates and `database V2` follow and come back; nothing is overwritten; nothing moves while Serato is open; trash and emptying; a step cut off by a crash; a real FLAC → MP3 conversion when ffmpeg is present.
+- `test/screens/screens_test.dart`: every page, with real tool previews, at seven window sizes in dark and light.
+
+Manual, **not yet performed**. Use a *copy* of your music and of `_Serato_`:
+
+| # | Test | Expected |
+|---|---|---|
+| N1 | Turn on the three tag sources with a real Gemini key; Analyse 20 tracks | Genre and year appear; Changes names the source; statistics fill in |
+| N2 | Analyse a track YouTube does not know | Google fills it, or the track stays open with a reason |
+| N3 | Genre folders on 10 tracks that are in Serato crates, Serato closed; then open Serato | No missing tracks; cues and beatgrids intact |
+| N4 | Undo N3; open Serato | Files and crates as before |
+| N5 | Start a tool while Serato DJ is open | It asks to close Serato; nothing changes |
+| N6 | Remove duplicates, look at crates in Serato, then undo | Crates show the kept copy, then the old one |
+| N7 | Convert a FLAC with Serato cues | Flagged and not ticked; if converted, check what Serato shows |
+| N8 | Import from a USB stick; unplug it; undo | Undo says the original is gone and keeps the copy |
+| N9 | Windows light/dark switch with *Same as Windows* | The app follows |
+| N10 | Update from 3.1 | Library, crates, settings and accent kept; checklist on Home |
+
 ## DJ Assistant 3.0 (Flutter, cloud architecture)
 
 - `test/cloud_test.dart`: audio hash ignores tags, scan hydration from `cloud_analysis_cache`, model JSON validation, vectors and duplicates, ffmpeg snippet arguments (and a real ffmpeg run when one is on PATH), Gemini requests/answers/retries with mocked HTTP, Assistant allow-list, Discovery parsing, the full 4-stage crew.
 - `test/network_audit_test.dart`: nothing leaves the PC until a service is switched on; Gemini needs both the switch and a key.
-- `test/online_test.dart`: MusicBrainz, Deezer, GetSongBPM and Last.fm parsers, throttling and the Librarian.
 - `.github/workflows/build-windows.yml`: format, `flutter analyze --fatal-infos`, tests and a release build with ffmpeg on Windows.
 
 Manual (not yet performed): run the crew with a real Gemini key on a small library on Windows, check the bundled ffmpeg, compare BPM/key against Serato, and try Discovery with a real Spotify CSV export.

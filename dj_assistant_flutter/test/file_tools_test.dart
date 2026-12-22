@@ -276,6 +276,17 @@ void main() {
       },
     );
 
+    test('duplicates: the copy loses, and an intro is not ticked', () async {
+      final plan = await planDuplicates(cat, ctx);
+      final song = plan.steps.where((s) => s.group!.contains('Sunrise'));
+      expect(song.map((s) => p.basename(s.keeper!)).toSet(), {
+        'Lagos Lights - Sunrise Groove.mp3',
+      });
+      final intro = plan.steps.singleWhere((s) => s.group!.contains('Intro'));
+      expect(intro.on, isFalse);
+      expect(intro.warning, isNotNull);
+    });
+
     test('rename from tags: capitals too, crates follow, undo', () async {
       final id = idOf('Lagos Lights - Sunrise Groove.mp3');
       LibraryService(cat).updateUserFields(

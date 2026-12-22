@@ -178,11 +178,20 @@ class AppSession {
 
   /// Starts a background job without waiting for it; errors land in its state.
   Map<String, Object?> _launch(String kind, JobBody body) {
+    if (jobs.running('files')) {
+      throw FileOpException(
+        'A file tool is working on your music. Try again when it is done.',
+      );
+    }
     unawaited(jobs.start(kind, body).then((_) {}, onError: (Object _) {}));
     return {'started': kind};
   }
 
   Map<String, Object?> startScan({List<int>? rootIds}) {
+    // a scan would take files that are moving right now for missing ones
+    if (jobs.running('files')) {
+      throw FileOpException('A file tool is working. Scan when it is done.');
+    }
     unawaited(
       scan.start(rootIds: rootIds).then((_) => _afterScan(), onError: (_) {}),
     );
@@ -198,6 +207,9 @@ class AppSession {
   /// files, become library folders (nothing is copied). Then they are scanned
   /// and, with auto-analyse on, analysed and tagged at once.
   Future<String> importMusic(List<String> paths) async {
+    if (jobs.running('files')) {
+      return 'A file tool is working. Try again when it is done.';
+    }
     final folders = <String>{
       for (final x in paths)
         FileSystemEntity.isDirectorySync(x) ? x : p.dirname(x),
@@ -315,6 +327,24 @@ class AppSession {
         'transcode_check',
       ].any(jobs.running);
 
+  DateTime _relinked = DateTime(0);
+
+  /// Lets Serato follow files that moved, once Serato DJ is closed. Tried
+  /// again every minute while something is waiting.
+  void startRelink() {
+    if (seratoDirs.isEmpty ||
+        DateTime.now().difference(_relinked).inSeconds < 60 ||
+        filesBusy ||
+        jobs.running('serato_relink') ||
+        seratoRelinksQueued(cat) == 0) {
+      return;
+    }
+    _relinked = DateTime.now();
+    final db = dbPath, dirs = seratoDirs;
+    final backups = p.join(dataDir, 'serato_backups');
+    _launch('serato_relink', relinkJob(db, dirs, backups));
+  }
+
   Future<T> _files<T>(JobBody body) async {
     if (filesBusy) {
       throw FileOpException(
@@ -324,6 +354,10 @@ class AppSession {
     final st = await jobs.start('files', body);
     if (st.state == 'failed') {
       throw FileOpException(st.message ?? 'It did not work.');
+    }
+    if (st.result is! T) throw FileOpException('Stopped. Nothing was changed.');
+    if (st.state == 'cancelled' && T == FilePlan) {
+      throw FileOpException('Stopped. Nothing was changed.');
     }
     return st.result as T;
   }
@@ -350,7 +384,9 @@ class AppSession {
     if (plan.tool == FileTool.import || plan.tool == FileTool.convert) {
       await _rescan({for (final s in plan.chosen) s.base});
     }
-    if (plan.tool == FileTool.import && autoPrepEnabled(cat)) runAnalyse();
+    if (plan.tool == FileTool.import && autoPrepEnabled(cat)) {
+      if (!jobs.running('online')) runAnalyse();
+    }
     return r;
   }
 

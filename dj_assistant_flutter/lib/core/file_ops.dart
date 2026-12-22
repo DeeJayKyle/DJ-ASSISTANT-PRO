@@ -636,7 +636,7 @@ int seratoRelinksQueued(Catalogue cat) =>
     'SELECT id, kind, from_path, to_path, detail_json FROM serato_relinks '
     'WHERE done_at IS NULL ORDER BY id',
   );
-  if (rows.isEmpty) return (0, 0, null);
+  if (rows.isEmpty || seratoDirs.isEmpty) return (0, 0, null);
   final backups = backupsDir == null ? null : SeratoBackups(backupsDir);
   final links = [
     for (final r in rows)
