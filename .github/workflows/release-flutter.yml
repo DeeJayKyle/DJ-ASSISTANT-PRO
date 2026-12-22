@@ -1,6 +1,6 @@
-name: Release 2.x (Flutter)
+name: Release (Flutter)
 
-# Manually triggered. Tests and builds DJ Assistant 2.x on Windows, builds the
+# Manually triggered. Tests and builds DJ Assistant on Windows with ffmpeg bundled, builds the
 # installer, checks it can update 1.8.1 in place, signs it with the same
 # update key as 1.x and publishes it with a signed latest.json, so 1.x and 2.x
 # installs both find it through their auto-updater. Nothing is published
@@ -57,11 +57,19 @@ jobs:
       - uses: subosito/flutter-action@v2
         with: { flutter-version: "3.47.9", channel: stable, cache: true }
       - run: flutter config --no-analytics
+      - name: Fetch a verified ffmpeg.exe
+        working-directory: .
+        run: ./scripts/fetch_ffmpeg.ps1
       - run: flutter pub get
       - run: dart format --output=none --set-exit-if-changed lib test
       - run: flutter analyze --fatal-infos
       - run: flutter test
       - run: flutter build windows --release
+      - name: Check ffmpeg is in the build
+        run: |
+          $rel = 'build/windows/x64/runner/Release'
+          $ff = Join-Path $rel 'data/flutter_assets/assets/bin/ffmpeg.exe'
+          if (-not (Test-Path $ff)) { throw "ffmpeg.exe is missing from the build ($ff)" }
       - name: Build the installer
         run: ./installer/build.ps1 -Version $env:VERSION -Out "../release/DJ-Assistant_$($env:VERSION)_x64-setup.exe"
       - name: Test the installer (update from 1.8.1, run, uninstall, fresh install)
@@ -96,7 +104,11 @@ jobs:
             } }
           }
           $manifest | ConvertTo-Json -Depth 5 | Out-File -Encoding utf8NoBOM latest.json
-          "$((Get-FileHash $exe -Algorithm SHA256).Hash.ToLower())  $exe" | Out-File -Encoding ascii SHA256SUMS.txt
+          $zip = "DJ-Assistant-$($env:VERSION)-windows-x64.zip"
+          Compress-Archive -Path '../dj_assistant_flutter/build/windows/x64/runner/Release/*' -DestinationPath $zip -Force
+          $exe, $zip | ForEach-Object {
+            "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $_"
+          } | Out-File -Encoding ascii SHA256SUMS.txt
           Get-Content latest.json
           Pop-Location
       - name: Verify the signature with the key built into the app
