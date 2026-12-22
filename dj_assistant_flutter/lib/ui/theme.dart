@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-// DJ Assistant's design system ("Midnight Pro", 2.0). One source of truth for
+// DJ Assistant's design system (the CrateMate look). One source of truth for
 // colour, surfaces, spacing, radii, type, icon sizes and motion. Screens read
 // these through [DjTokens.of], [Space], [Radii], [DjType], [IconSizes] and
 // [Motion]; Material widgets get them from the component themes in [djTheme].
@@ -115,39 +115,54 @@ class DjTokens extends ThemeExtension<DjTokens> {
   Color tint(Color c, [double a = 0.14]) => c.withValues(alpha: a);
 
   static const dark = DjTokens(
-    accent: mint,
-    onAccent: Color(0xFF04241B),
+    accent: blue,
+    onAccent: Colors.white,
     bg: ink,
-    panel: Color(0xFF131417),
-    panel2: Color(0xFF1A1C20),
-    panel3: Color(0xFF23262B),
-    line: Color(0x14FFFFFF),
-    lineStrong: Color(0x29FFFFFF),
-    text: Color(0xFFECEDEF),
-    muted: Color(0xFFB6B9BF),
-    faint: Color(0xFF8B8F97),
-    warn: Color(0xFFF5B454),
-    danger: Color(0xFFFF7A7A),
-    ok: Color(0xFF7ED3A0),
-    glass: true,
+    panel: Color(0xFF17181E),
+    panel2: Color(0xFF1E2027),
+    panel3: Color(0xFF262932),
+    line: Color(0xFF2A2D36),
+    lineStrong: Color(0xFF3A3E4A),
+    text: Color(0xFFECEEF4),
+    muted: Color(0xFFB4B9C6),
+    faint: Color(0xFF8F96A6),
+    warn: Color(0xFFF3B443),
+    danger: Color(0xFFFF6B78),
+    ok: Color(0xFF35C98A),
+    glass: false,
   );
 
   static const light = DjTokens(
-    accent: Color(0xFF08765B),
+    accent: Color(0xFF2F5CE6),
     onAccent: Colors.white,
-    bg: Color(0xFFECEFF3),
+    bg: Color(0xFFF4F5F8),
     panel: Colors.white,
-    panel2: Color(0xFFF4F6F9),
-    panel3: Color(0xFFE6EAF0),
-    line: Color(0x1A0F1720),
-    lineStrong: Color(0x330F1720),
-    text: Color(0xFF0F1720),
-    muted: Color(0xFF3B4654),
-    faint: Color(0xFF596677),
-    warn: Color(0xFF8A5300),
-    danger: Color(0xFFB42318),
-    ok: Color(0xFF1B6E30),
+    panel2: Color(0xFFF3F4F8),
+    panel3: Color(0xFFE5E8EF),
+    line: Color(0xFFE1E4EB),
+    lineStrong: Color(0xFFCDD2DC),
+    text: Color(0xFF14161B),
+    muted: Color(0xFF3D4350),
+    faint: Color(0xFF596070),
+    warn: Color(0xFF8F5600),
+    danger: Color(0xFFC22A3A),
+    ok: Color(0xFF0E7549),
     glass: false,
+  );
+
+  /// The accent-to-violet sweep of the Home banner and tool icons. White
+  /// text on it stays readable.
+  LinearGradient get sweep => LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [
+      Color.lerp(
+        accent,
+        Colors.black,
+        accent.computeLuminance() > 0.2 ? 0.35 : 0.1,
+      )!,
+      const Color(0xFF7A45E0),
+    ],
   );
 
   @override
@@ -193,14 +208,16 @@ class DjTokens extends ThemeExtension<DjTokens> {
   }
 }
 
+const blue = Color(0xFF6A8FFF);
 const mint = Color(0xFF3DDBB0);
-const ink = Color(0xFF0A0B0D);
+const ink = Color(0xFF0D0E11);
 const panel = Color(0xFF121821);
 const line = Color(0x17FFFFFF);
 
 /// Accent presets (Settings → Appearance): dark-theme colour, light-theme
 /// colour (darker, for 4.5:1 on white).
 const accentPresets = <String, (Color, Color)>{
+  'blue': (blue, Color(0xFF2F5CE6)),
   'mint': (mint, Color(0xFF08765B)),
   'cyan': (Color(0xFF4CC9F0), Color(0xFF0A6C8C)),
   'violet': (Color(0xFFA78BFA), Color(0xFF6D4BD8)),
@@ -251,10 +268,10 @@ TextTheme _textTheme(DjTokens t) {
 /// follows Settings → Panels.
 ThemeData djTheme({
   bool light = false,
-  String accent = 'mint',
-  bool glass = true,
+  String accent = 'blue',
+  bool glass = false,
 }) {
-  final preset = accentPresets[accent] ?? accentPresets['mint']!;
+  final preset = accentPresets[accent] ?? accentPresets['blue']!;
   final base0 = light ? DjTokens.light : DjTokens.dark;
   final a = light ? preset.$2 : preset.$1;
   final t = base0.copyWith(
@@ -264,13 +281,16 @@ ThemeData djTheme({
         : (a.computeLuminance() > 0.4 ? const Color(0xFF0B1210) : Colors.white),
     glass: glass && !light,
   );
+  // the default blue is light enough to read as text on dark cards; buttons
+  // use a deeper one that carries white text
+  final deep = !light && identical(preset, accentPresets['blue']);
   final scheme =
       ColorScheme.fromSeed(
         seedColor: t.accent,
         brightness: light ? Brightness.light : Brightness.dark,
       ).copyWith(
-        primary: t.accent,
-        onPrimary: t.onAccent,
+        primary: deep ? const Color(0xFF3D6BF5) : t.accent,
+        onPrimary: deep ? Colors.white : t.onAccent,
         secondary: t.accent,
         onSecondary: t.onAccent,
         secondaryContainer: Color.alphaBlend(t.tint(t.accent, 0.16), t.panel2),

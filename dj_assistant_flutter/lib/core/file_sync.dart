@@ -19,7 +19,7 @@ import 'suggestions.dart' show rustNumber;
 /// time: the file must be unchanged since it was read, a verified backup is
 /// made first, the audio must hash identically afterwards and every other
 /// tag (Serato cues, loops, beatgrids) must be byte-identical. Every write is
-/// in the change log and can be rolled back (Organise Files → History).
+/// in the change log and can be rolled back (Settings → Changes to music files).
 const syncSetting = 'sync_to_files';
 
 /// Catalogue field → file tag field (the fields the safe writer supports).

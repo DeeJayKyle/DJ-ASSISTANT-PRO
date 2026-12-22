@@ -225,7 +225,7 @@ extension LibraryEdits on LibraryService {
     final low = lowBitrateKbps;
     final r = cat.db
         .select(
-          "SELECT SUM(t.presence='present') AS tracks, SUM(t.presence='missing') AS missing, "
+          "SELECT SUM(t.presence='present') AS tracks, SUM(t.presence='missing' AND t.removed_at IS NULL) AS missing, "
           "SUM(t.presence='present' AND r.status='offline') AS offline, SUM(t.presence='present' AND t.read_status='error') AS errors, "
           "SUM(t.presence='present' AND t.read_status='unsupported') AS unsupported, "
           "SUM(t.presence='present' AND t.lossless=0 AND t.bitrate_kbps IS NOT NULL AND t.bitrate_kbps < $low) AS low_bitrate, "

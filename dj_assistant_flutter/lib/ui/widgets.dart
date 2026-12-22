@@ -57,15 +57,8 @@ class _PageFrameState extends State<PageFrame> {
                 header: true,
                 child: Text(title, style: text.headlineSmall),
               )
-            else
-              // the sidebar already names the hub: its tabs are the header
-              HubTabs(scope: hub),
-            if (hub != null) ...[
-              if (!(tab?.repeats(title) ?? false)) ...[
-                const SizedBox(height: Space.x3),
-                Text(title, style: text.titleMedium),
-              ],
-            ],
+            else if (!(tab?.repeats(title) ?? false))
+              Text(title, style: text.titleMedium),
             if (subtitle != null) ...[
               const SizedBox(height: Space.x1),
               Text(subtitle, style: text.bodyMedium?.copyWith(color: t.faint)),
@@ -79,7 +72,12 @@ class _PageFrameState extends State<PageFrame> {
           children: [...actions],
         );
         final head = Padding(
-          padding: EdgeInsets.fromLTRB(pad, Space.x5, pad, Space.x3),
+          padding: EdgeInsets.fromLTRB(
+            pad,
+            hub == null ? Space.x5 : Space.x3,
+            pad,
+            Space.x3,
+          ),
           child: narrow
               ? Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -110,6 +108,13 @@ class _PageFrameState extends State<PageFrame> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // the sidebar already names the hub: its tabs are the header,
+              // over the full width
+              if (hub != null)
+                Padding(
+                  padding: EdgeInsets.fromLTRB(pad, Space.x4, pad, 0),
+                  child: HubTabs(scope: hub),
+                ),
               head,
               Expanded(
                 child: scroll

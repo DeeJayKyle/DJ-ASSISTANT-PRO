@@ -8,12 +8,27 @@ import 'cloud_cache.dart';
 import 'library.dart';
 
 /// Is an online service switched on (Analysis → Analyse, or Settings)?
-/// Deezer was switched as part of "catalogs" before 3.0.
 bool serviceEnabled(Catalogue cat, String svc) =>
-    cat.getSetting('svc_$svc') == '1' ||
-    (svc == 'deezer' &&
-        cat.getSetting('svc_deezer') == null &&
-        cat.getSetting('svc_catalogs') == '1');
+    cat.getSetting('svc_$svc') == '1';
+
+/// The tag sources, by service id (see services/cloud/tag_race.dart).
+const tagSourceServices = {'google_search', 'ytmusic', 'ytvideos'};
+
+/// Deletes the switches and saved API keys of services DJ Assistant no
+/// longer uses. Runs once per library.
+void forgetRetiredServices(Catalogue cat, Secrets secrets) {
+  if (cat.getSetting('retired_services_gone') == '1') return;
+  for (final id in retiredServices) {
+    cat.db.execute('DELETE FROM settings WHERE key=?', ['svc_$id']);
+    try {
+      secrets.delete(id);
+    } on Object {
+      // none was saved, or no credential store here
+    }
+  }
+  cat.db.execute("DELETE FROM settings WHERE key='librarian_when_needed'");
+  cat.setSetting('retired_services_gone', '1');
+}
 
 class SettingsException implements Exception {
   SettingsException(this.message);
@@ -44,21 +59,20 @@ class SettingsService {
     }
     return {
       'low_bitrate_kbps': LibraryService(cat).lowBitrateKbps,
-      'theme': cat.getSetting('theme') ?? 'dark',
+      'theme': cat.getSetting('theme') ?? 'system',
       'privacy_acknowledged': _flag('privacy_acknowledged', false),
       'sync_to_files': _flag('sync_to_files', true),
       'write_backups': _flag('write_backups', true),
       'watch_enabled': _flag('watch_enabled', autopilotOn(cat)),
       'autopilot': autopilotOn(cat),
-      'librarian_when_needed': _flag('librarian_when_needed', true),
       'playlist_to_serato': _flag('playlist_to_serato', true),
       'auto_artwork': _flag('auto_artwork', autopilotOn(cat)),
       'auto_transcode_check': _flag('auto_transcode_check', autopilotOn(cat)),
       'auto_update': _flag('auto_update', true),
       'auto_install_update': _flag('auto_install_update', true),
-      'surface': cat.getSetting('surface') ?? 'glass',
+      'surface': cat.getSetting('surface') ?? 'solid',
       'motion': cat.getSetting('motion') ?? 'full',
-      'accent': cat.getSetting('accent') ?? 'mint',
+      'accent': cat.getSetting('accent') ?? 'blue',
       'key_notation': cat.getSetting('key_notation') ?? 'camelot',
       'premium_ui': _flag('premium_ui', false),
       'auto_prep': autoPrepEnabled(cat),
@@ -86,7 +100,6 @@ class SettingsService {
     'watch_enabled',
     'cloud_embeddings',
     'autopilot',
-    'librarian_when_needed',
     'playlist_to_serato',
     'auto_artwork',
     'auto_transcode_check',
@@ -112,7 +125,11 @@ class SettingsService {
         }
         cat.setSetting(key, '$v');
       case 'theme':
-        choice(['dark', 'light'], 'theme must be dark or light');
+        choice([
+          'system',
+          'dark',
+          'light',
+        ], 'theme must be system, dark or light');
       case 'surface':
         choice(['glass', 'solid'], 'unknown surface style');
       case 'motion':
@@ -123,6 +140,7 @@ class SettingsService {
         cat.setSetting(key, s().trim());
       case 'accent':
         choice([
+          'blue',
           'mint',
           'cyan',
           'violet',
@@ -172,6 +190,13 @@ class SettingsService {
       svc == 'updates' ? 'auto_update' : 'svc_$svc',
       on ? '1' : '0',
     );
+    // songs added from now on are looked up by themselves; the rest of the
+    // library waits until the DJ starts it (see metadataScope)
+    if (on &&
+        tagSourceServices.contains(svc) &&
+        cat.getSetting('tag_race_since') == null) {
+      cat.setSetting('tag_race_since', '${nowMs()}');
+    }
   }
 
   void setSecret(String svc, String value) {

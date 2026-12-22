@@ -12,6 +12,7 @@ import '../core/limits.dart';
 import '../core/library_edit.dart';
 import '../core/roots.dart';
 import '../core/undo.dart';
+import 'activity_log.dart';
 
 /// Where 1.x keeps its data (Tauri's app data folder for
 /// `com.deejaykyle.djassistant`), so 2.0 opens the same catalogues.
@@ -105,6 +106,9 @@ String jobName(String kind) => switch (kind) {
   'serato_sync' => 'Reading Serato BPM and key',
   'file_sync' => 'Writing to music files',
   'hash' => 'Fingerprinting files',
+  'files' => 'File tool',
+  'cover_art' => 'Cover art',
+  'transcode_check' => 'Fake bitrate check',
   _ => kind.isEmpty ? kind : kind[0].toUpperCase() + kind.substring(1),
 };
 
@@ -298,6 +302,7 @@ final messengerKey = GlobalKey<ScaffoldMessengerState>();
 /// A short message at the bottom of the window. With [undo] it carries an
 /// Undo button (and stays a little longer so there is time to press it).
 void toast(String message, {bool error = false, VoidCallback? undo}) {
+  logActivity(message, error: error);
   final m = messengerKey.currentState;
   if (m == null) return;
   m

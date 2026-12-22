@@ -418,7 +418,7 @@ CREATE TABLE track_embeddings (
 );
 CREATE INDEX idx_track_embeddings_sha ON track_embeddings(audio_sha256);
 ''',
-  // 3.1: the Librarian's answers by artist and title (re-runs, copies and
+  // 3.1: the online answers by artist and title (re-runs, copies and
   // resumed runs ask no service again), and playlist links turned into crates.
   r'''
 CREATE TABLE metadata_lookup_cache (
@@ -460,5 +460,45 @@ CREATE TABLE transcode_check (
     cutoff_khz REAL,
     checked_at INTEGER NOT NULL
 );
+''',
+  // 3.2: tracks checked by the services used until 3.1 have not been seen by
+  // the new tag sources yet.
+  r'''
+DELETE FROM catalog_checked;
+''',
+  // 3.2: what the file tools did (each run is a batch of steps, undoable),
+  // and the Serato links that must follow files that moved.
+  r'''
+CREATE TABLE tool_batches (
+    id INTEGER PRIMARY KEY,
+    tool TEXT NOT NULL,
+    title TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    undone_at INTEGER
+);
+CREATE TABLE tool_ops (
+    id INTEGER PRIMARY KEY,
+    batch_id INTEGER NOT NULL REFERENCES tool_batches(id) ON DELETE CASCADE,
+    op TEXT NOT NULL CHECK (op IN ('copy','create','move','trash','tags')),
+    track_id INTEGER REFERENCES tracks(id) ON DELETE SET NULL,
+    from_path TEXT NOT NULL,
+    to_path TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending','done','failed','undone','purged')),
+    error TEXT,
+    detail_json TEXT,
+    at INTEGER NOT NULL
+);
+CREATE INDEX idx_tool_ops_batch ON tool_ops(batch_id);
+CREATE INDEX idx_tool_ops_status ON tool_ops(status);
+CREATE TABLE serato_relinks (
+    id INTEGER PRIMARY KEY,
+    op_id INTEGER REFERENCES tool_ops(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('move','replace','restore')),
+    from_path TEXT NOT NULL,
+    to_path TEXT NOT NULL,
+    detail_json TEXT,
+    done_at INTEGER
+);
+CREATE INDEX idx_serato_relinks_op ON serato_relinks(op_id);
 ''',
 ];

@@ -14,7 +14,8 @@ Methods adapted from other projects (rewritten in Dart; no code is bundled from 
 
 | Project | Licence | What DJ Assistant uses |
 |---|---|---|
-| [CrateMate](https://github.com/zarrebarre/CrateMate), © 2026 Zack Lagerstrom | MIT | The Apple iTunes and Discogs lookups (`lib/online/parsers.dart`, `http_online.dart`), cover art (`lib/services/cloud/cover_art.dart`), the fake-bitrate check's method and thresholds (`lib/core/transcode.dart`) and the two-pass duplicates by name (`lib/core/name_duplicates.dart`). |
+| [CrateMate](https://github.com/zarrebarre/CrateMate), © 2026 Zack Lagerstrom | MIT | The Google Search, YouTube Music and YouTube lookups with their matching rules and race (`lib/online/youtube_music.dart`, `lib/services/cloud/tag_match.dart`, `tag_race.dart`), the DJ genre list (`lib/core/genres.dart`), the file tools and file-name rules (`lib/services/files/file_tools.dart`, `lib/core/file_names.dart`), the look (`lib/ui/theme.dart`), cover art (`lib/services/cloud/cover_art.dart`), the fake-bitrate check's method and thresholds (`lib/core/transcode.dart`) and the two-pass duplicates by name (`lib/core/name_duplicates.dart`). |
+| [ytmusicapi](https://github.com/sigma67/ytmusicapi), © sigma67 | MIT | How YouTube Music's web replies are laid out (`lib/online/youtube_music.dart`). |
 | CrateLoom | Apache-2.0 | The DJ-mix tracklist patterns (timestamps, "ID - ID", remix credits) in `lib/services/cloud/mix_tracklist.dart`. Changed: rewritten in Dart, with a description-or-comments choice. Licence text: <https://www.apache.org/licenses/LICENSE-2.0>. |
 
 CrateMate's licence:

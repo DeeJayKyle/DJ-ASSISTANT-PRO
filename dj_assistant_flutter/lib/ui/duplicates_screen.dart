@@ -2,16 +2,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/embeddings.dart';
-import '../core/name_duplicates.dart';
 import '../services/cloud/discovery.dart';
+import '../services/files/file_tools.dart';
 import 'format.dart';
 import 'state.dart';
 import 'theme.dart';
+import 'tools_screen.dart';
 import 'widgets.dart';
 
 /// Analysis → Duplicates: tracks that sound the same (Gemini Embedding
 /// vectors, cosine ≥ 0.96), and tracks that fit a crate. Searched in
-/// memory on this computer; nothing is sent anywhere and nothing is deleted.
+/// memory on this computer. The first tab removes copies of the same song.
 class DuplicatesScreen extends ConsumerStatefulWidget {
   const DuplicatesScreen({super.key});
   @override
@@ -20,38 +21,7 @@ class DuplicatesScreen extends ConsumerStatefulWidget {
 
 class _DuplicatesScreenState extends ConsumerState<DuplicatesScreen> {
   List<DuplicatePair>? _pairs;
-  List<NameDuplicateGroup>? _named;
-  bool _naming = false;
-
-  Future<void> _findNamed() async {
-    final input = nameDuplicateInput(ref.read(sessionProvider).cat);
-    setState(() => _naming = true);
-    try {
-      final g = await findNameDuplicatesInBackground(input);
-      if (mounted) setState(() => _named = g);
-    } finally {
-      if (mounted) setState(() => _naming = false);
-    }
-  }
-
-  /// "MP3 · 320 kbps · Music/House/…" for one file of a group.
-  String _file(int id) {
-    final r = ref.read(sessionProvider).cat.db.select(
-      'SELECT path, format, bitrate_kbps, lossless FROM tracks WHERE id=?',
-      [id],
-    );
-    if (r.isEmpty) return '';
-    final x = r.first;
-    return [
-      x['format'] ?? '',
-      if (x['lossless'] == 1)
-        'lossless'
-      else if (x['bitrate_kbps'] != null)
-        '${x['bitrate_kbps']} kbps',
-      x['path'],
-    ].where((v) => '$v'.isNotEmpty).join(' · ');
-  }
-
+  int _tab = 0;
   int? _crate;
   List<(int, double)>? _fits;
 
@@ -75,11 +45,29 @@ class _DuplicatesScreenState extends ConsumerState<DuplicatesScreen> {
     final t = DjTokens.of(context);
     final vectors = s.embeddings.count;
     final crates = s.crates.list();
+    final tabs = SegmentedButton<int>(
+      segments: const [
+        ButtonSegment(value: 0, label: Text('Same song, by name')),
+        ButtonSegment(value: 1, label: Text('Sounds the same')),
+      ],
+      selected: {_tab},
+      onSelectionChanged: (v) => setState(() => _tab = v.first),
+    );
+    if (_tab == 0) {
+      return PageFrame(
+        title: 'Duplicates',
+        subtitle: FileTool.duplicates.what,
+        actions: [tabs],
+        scroll: false,
+        child: const ToolBody(FileTool.duplicates),
+      );
+    }
     return PageFrame(
       title: 'Duplicates',
       subtitle:
           'Tracks that sound the same, even with different names, tags or '
-          'formats, and tracks that fit a crate. Nothing is deleted.',
+          'formats, and tracks that fit a crate. Nothing is deleted here.',
+      actions: [tabs],
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -90,47 +78,6 @@ class _DuplicatesScreenState extends ConsumerState<DuplicatesScreen> {
                 'vectors" on the Analyse page, then run Analyse.',
               ),
             ),
-          Panel(
-            title: 'Same song, saved twice (by name)',
-            subtitle:
-                'Artist and title compared after removing "feat." credits '
-                'and putting co-artists in order, then near matches '
-                '(${(nameDuplicateSimilarity * 100).round()}% alike) for '
-                'typos. A remix, edit or extended mix is never matched with '
-                'the original. Works offline.',
-            trailing: FilledButton.icon(
-              onPressed: _naming ? null : _findNamed,
-              icon: const Icon(Icons.text_fields, size: 18),
-              label: Text(_naming ? 'Looking…' : 'Find by name'),
-            ),
-            child: _named == null
-                ? const SizedBox.shrink()
-                : _named!.isEmpty
-                ? const HintText('No songs saved twice under similar names.')
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      HintText(
-                        '${plural(_named!.length, 'song')} with more than one '
-                        'file. Nothing is deleted; compare and remove copies '
-                        'yourself.',
-                      ),
-                      for (final g in _named!.take(500))
-                        ListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          leading: Text(
-                            g.fuzzy ? 'similar' : 'same',
-                            style: TextStyle(color: t.accent),
-                          ),
-                          title: Text(_name(g.ids.first)),
-                          subtitle: Text(
-                            [for (final id in g.ids) _file(id)].join('\n'),
-                          ),
-                        ),
-                    ],
-                  ),
-          ),
           const SizedBox(height: Space.x3),
           Panel(
             title: 'Acoustic duplicates',

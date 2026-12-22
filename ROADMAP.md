@@ -1,10 +1,20 @@
 # Roadmap
 
-The current release is **3.0 (Flutter, all-online cloud analysis)**. 2.x sections describe the release before local DSP was removed. Sections for 1.x (v1.0–v1.5) describe the legacy Tauri app; their features carried over to 2.0 (see `dj_assistant_flutter/MIGRATION.md`).
+The current version is **3.2 (Flutter, CrateMate merge)**. 2.x sections describe the release before local DSP was removed. Sections for 1.x (v1.0–v1.5) describe the legacy Tauri app; their features carried over to 2.0 (see `dj_assistant_flutter/MIGRATION.md`).
 
 **Tested** = implemented with automated tests (Flutter tests on Linux and Windows CI for 2.x; Rust integration tests and the browser e2e test for 1.x). **Implemented** = built and exercised, limited automated coverage. **Planned** = not built.
 Every item still needs **manual testing on a real Windows PC with a real library** (see docs/TESTING.md).
 
+
+## v3.2 (CrateMate merge)
+
+| Area | Feature | Status |
+|---|---|---|
+| Tags | Google Search, YouTube Music and YouTube race; second, thorough Google search for what is missing | Tested (recorded and fake replies); not yet run against the live services |
+| Tags | Fixed DJ genre list; source statistics; six old services and the Judge removed | Tested |
+| Files | Import, Clean up, Remove duplicates, Batch rename, Genre folders, Convert; trash, history, undo | Tested (real files on Linux); needs a hand test on Windows |
+| Serato | Crates and `database V2` follow moved files | Tested (built Serato files); not yet on a real `_Serato_` folder |
+| UI | New look, theme follows Windows, Home tools and checklist, activity log, folder drop | Screen tests at 900×600 → 1920×1080 |
 
 ## v3.0 (Flutter, cloud architecture)
 

@@ -10,6 +10,7 @@ import 'package:sqlite3/sqlite3.dart';
 import 'audio_sha.dart';
 import 'catalogue.dart';
 import 'cloud_cache.dart';
+import 'file_ops.dart' show trashFolder;
 import 'paths.dart';
 import 'tags.dart';
 import 'text.dart';
@@ -343,6 +344,7 @@ Future<void> _scanRoot(_Scan s, int rootId, String rootPath) async {
       }
       if (e is Link) continue; // links and junctions are never followed
       if (e is Directory) {
+        if (p.basename(e.path) == trashFolder) continue;
         dirs.add(e.path);
         continue;
       }

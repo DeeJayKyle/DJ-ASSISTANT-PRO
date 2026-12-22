@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -8,11 +7,11 @@ import '../../core/jobs.dart';
 import '../../core/safe_write.dart';
 import '../../core/tag_writer.dart';
 import '../../online/online.dart';
-import 'online_metadata_service.dart';
+import 'tag_race.dart';
 
 /// Cover art: tracks whose files have no picture get the release cover the
-/// Librarian found (Deezer, Apple iTunes or Discogs), embedded through the
-/// same verified path as every tag edit. A picture already in a file is never
+/// tag sources found (YouTube Music, or a YouTube art track), embedded through
+/// the same verified path as every tag edit. A picture already in a file is never
 /// replaced. Idea credited to CrateMate (MIT, Zack Lagerstrom).
 
 /// Add covers by itself after the crew? On with Autopilot unless set.
@@ -24,50 +23,6 @@ const minCoverSide = 200;
 
 /// How long "no cover found" stands before a track is tried again.
 const coverRetryAfter = Duration(days: 30);
-
-const _rank = {'deezer': 0, 'itunes': 1, 'discogs': 2};
-
-/// Cover links among [candidates], best first: the track's own album first,
-/// then Deezer (1000 px), Apple (600 px), Discogs.
-List<String> coverUrls(List<MetadataCandidate> candidates, String? album) {
-  String norm(String? s) =>
-      (s ?? '').toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '');
-  final want = norm(album);
-  final c = [
-    for (final x in candidates)
-      if ((x.artworkUrl ?? '').startsWith('https://')) x,
-  ];
-  int score(MetadataCandidate x) =>
-      (want.isNotEmpty && norm(x.album) == want ? 0 : 10) +
-      (_rank[x.provider] ?? 5);
-  c.sort((a, b) => score(a).compareTo(score(b)));
-  return [
-    ...{for (final x in c) x.artworkUrl!},
-  ];
-}
-
-/// Every cached Librarian answer for this artist and title.
-List<MetadataCandidate> cachedCandidates(
-  Catalogue cat,
-  String artist,
-  String title,
-) {
-  final out = <MetadataCandidate>[];
-  for (final r in cat.db.select(
-    'SELECT candidates_json FROM metadata_lookup_cache WHERE lookup_key=?',
-    [LookupCache.keyOf(artist, title)],
-  )) {
-    try {
-      for (final j in jsonDecode(r['candidates_json'] as String) as List) {
-        final m = MetadataCandidate.fromJson(j);
-        if (m != null) out.add(m);
-      }
-    } on Object {
-      // a damaged cache row only means no cover from it
-    }
-  }
-  return out;
-}
 
 /// Is [b] a usable cover: JPEG or PNG, not tiny, at most 4 MB?
 bool usableCover(Uint8List b) {
@@ -106,15 +61,14 @@ List<int> coverArtDue(Catalogue cat, [List<int>? ids]) {
   ];
 }
 
-/// Adds the release cover to every file of [ids] that has none. Covers come
-/// from the Librarian's cached answers; with [lookup], a track with none
-/// cached is looked up (Deezer and Apple first; no BPM services asked).
+/// Adds the release cover to every file of [ids] that has none. [race]
+/// answers from its cache first, then asks YouTube Music and YouTube.
 Future<CoverArtResult> addMissingCovers(
   Catalogue cat,
   Online online,
   SafeWriteService writer,
   List<int> ids, {
-  OnlineMetadataService? lookup,
+  required TagRace race,
   JobProgress? progress,
 }) async {
   final res = CoverArtResult();
@@ -130,7 +84,9 @@ Future<CoverArtResult> addMissingCovers(
     if (await progress?.checkpoint() ?? false) break;
     progress?.message = 'Cover art: ${res.added} added so far…';
     final rows = cat.db.select(
-      'SELECT path, artist, title, album FROM tracks WHERE id=?',
+      'SELECT t.path, COALESCE(u.artist, t.artist) AS artist, '
+      'COALESCE(u.title, t.title) AS title FROM tracks t '
+      'LEFT JOIN track_user u ON u.track_id=t.id WHERE t.id=?',
       [id],
     );
     if (rows.isEmpty) continue;
@@ -162,20 +118,9 @@ Future<CoverArtResult> addMissingCovers(
       progress?.tick();
       continue;
     }
-    var cands = cachedCandidates(cat, artist, title);
-    if (coverUrls(cands, r['album'] as String?).isEmpty && lookup != null) {
-      try {
-        cands = (await lookup.lookup(
-          artist,
-          title,
-          needBpmKey: false,
-        )).candidates;
-      } on Object catch (e) {
-        res.errors.add('$e');
-      }
-    }
     Uint8List? image;
-    for (final url in coverUrls(cands, r['album'] as String?).take(3)) {
+    final url = await race.cover(artist, title);
+    if (url != null && url.startsWith('https://')) {
       if (!images.containsKey(url)) {
         if (images.length > 64) images.remove(images.keys.first);
         try {
@@ -187,7 +132,6 @@ Future<CoverArtResult> addMissingCovers(
         }
       }
       image = images[url];
-      if (image != null) break;
     }
     if (image == null) {
       res.notFound++;
@@ -214,8 +158,7 @@ Future<CoverArtResult> addMissingCovers(
   return res;
 }
 
-/// The whole library's missing covers as a background job: cached covers
-/// first, the Librarian asked for the rest.
+/// The whole library's missing covers as a background job.
 JobBody coverArtJob(
   String dbPath,
   String dataDir, {
@@ -230,16 +173,16 @@ JobBody coverArtJob(
       return;
     }
     final online = makeOnline();
-    final lib = OnlineMetadataService.forCatalogue(cat, online, makeSecrets())
-      ..cache = LookupCache(cat);
+    final race = TagRace.forCatalogue(cat, online, makeSecrets());
     final res = await addMissingCovers(
       cat,
       online,
       writer,
       coverArtDue(cat),
-      lookup: lib,
+      race: race,
       progress: ctx,
     );
+    race.close(cat);
     final m = res.summary.isEmpty
         ? 'Every file that could take a cover already has one.'
         : '${res.summary[0].toUpperCase()}${res.summary.substring(1)}.';

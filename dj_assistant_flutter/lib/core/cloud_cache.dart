@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'analysis_store.dart';
 import 'autopilot.dart';
 import 'catalogue.dart';
-import 'keys.dart';
 import 'suggestions.dart';
 
 /// A cue Gemini suggests (seconds into the track and a short label).
@@ -23,17 +22,13 @@ class SuggestedCue {
   }
 }
 
-/// One audio analysis from Gemini, as stored in `cloud_analysis_cache`.
+/// What Gemini heard in a track, as stored in `cloud_analysis_cache`:
+/// energy, mood, intro, outro and cues. (BPM and key are Serato's; genre
+/// comes from the tag sources.)
 class CloudAnalysis {
   const CloudAnalysis({
     required this.model,
-    this.bpm,
-    this.halfOrDoubleBpm,
-    this.camelotKey,
-    this.musicalKey,
     this.energy,
-    this.primaryGenre,
-    this.subgenre,
     this.moodTags = const [],
     this.introEndSec,
     this.outroStartSec,
@@ -42,8 +37,7 @@ class CloudAnalysis {
   });
 
   final String model;
-  final double? bpm, halfOrDoubleBpm, introEndSec, outroStartSec;
-  final String? camelotKey, musicalKey, primaryGenre, subgenre;
+  final double? introEndSec, outroStartSec;
   final int? energy;
   final List<String> moodTags;
   final List<SuggestedCue> cues;
@@ -59,26 +53,10 @@ class CloudAnalysis {
       return d >= lo && d <= hi ? d : null;
     }
 
-    String? s(String k) {
-      final v = j[k];
-      return v is String && v.trim().isNotEmpty ? v.trim() : null;
-    }
-
-    final cam = s('camelot_key');
-    final mus = s('musical_key');
-    // Trust the key only when it parses; derive Camelot from the musical
-    // key when the model only gave one of them.
-    final camelot = normalizeKey(cam ?? '') ?? normalizeKey(mus ?? '');
     final e = j['energy'];
     return CloudAnalysis(
       model: model,
-      bpm: num_('bpm', 40, 250),
-      halfOrDoubleBpm: num_('half_or_double_bpm', 20, 500),
-      camelotKey: camelot,
-      musicalKey: mus,
       energy: e is num ? e.round().clamp(1, 10) : null,
-      primaryGenre: s('primary_genre'),
-      subgenre: s('subgenre'),
       moodTags: [
         for (final m in (j['mood_tags'] as List? ?? const []))
           if (m is String && m.trim().isNotEmpty) m.trim(),
@@ -105,13 +83,7 @@ class CloudAnalysis {
 
     return CloudAnalysis(
       model: r['gemini_model'] as String,
-      bpm: (r['bpm'] as num?)?.toDouble(),
-      halfOrDoubleBpm: (r['half_or_double_bpm'] as num?)?.toDouble(),
-      camelotKey: r['camelot_key'] as String?,
-      musicalKey: r['musical_key'] as String?,
       energy: r['energy'] as int?,
-      primaryGenre: r['primary_genre'] as String?,
-      subgenre: r['subgenre'] as String?,
       moodTags: [for (final m in js(r['mood_tags_json'])) '$m'],
       introEndSec: (r['intro_end_sec'] as num?)?.toDouble(),
       outroStartSec: (r['outro_start_sec'] as num?)?.toDouble(),
@@ -121,9 +93,6 @@ class CloudAnalysis {
       analyzedAt: r['analyzed_at'] as int?,
     );
   }
-
-  /// The genre as a DJ would tag it ("Afro House", or the primary genre).
-  String? get genre => subgenre ?? primaryGenre;
 }
 
 /// How cloud findings reach the DJ's tags (Analysis → Analyse).
@@ -134,8 +103,9 @@ enum ApplyMode {
   /// Empty fields are filled at once; replacing a value waits for review.
   fill('fill', 'Fill empty fields'),
 
-  /// Empty fields, and confident fixes of filled ones, are applied at once.
-  confident('confident', 'Apply confident fixes');
+  /// Empty fields are filled, genre and year are replaced, and sure artist
+  /// and title corrections are made, all at once and all undoable.
+  confident('confident', 'Automatic');
 
   const ApplyMode(this.id, this.label);
   final String id, label;
@@ -153,6 +123,11 @@ const confidentFix = 0.85;
 /// Records [values] for [trackId] as suggestions from [source], then applies
 /// what [mode] allows (as automatic changes, which Undo reverses). Returns
 /// how many were applied.
+///
+/// [vetted] values already passed the tag sources' own rules (tag_match.dart),
+/// so in [ApplyMode.confident] they are applied whatever is there now, and a
+/// change of capitals alone counts as a change. A change the DJ undid is
+/// never made again by itself.
 int suggestAndApply(
   Catalogue cat,
   int trackId,
@@ -161,6 +136,7 @@ int suggestAndApply(
   required String evidence,
   required double confidence,
   required ApplyMode mode,
+  bool vetted = false,
 }) {
   final cur = cat.db.select(
     'SELECT COALESCE(u.title, t.title) AS title, COALESCE(u.artist, t.artist) AS artist, '
@@ -195,19 +171,23 @@ int suggestAndApply(
       source,
       evidence,
       confidence,
+      exact: vetted,
     );
     final auto = switch (mode) {
       ApplyMode.review => false,
       ApplyMode.fill => current == null,
       ApplyMode.confident =>
         current == null ||
+            vetted ||
             (confidence >= confidentFix &&
                 !(autopilotOn(cat) && protectedFields.contains(field))),
     };
     if (!auto) continue;
     final r = cat.db.select(
       "SELECT id FROM suggestions WHERE track_id=? AND field=? AND "
-      "suggested_value=? AND source=? AND status='pending'",
+      "suggested_value=? AND source=? AND status='pending' "
+      'AND id NOT IN (SELECT suggestion_id FROM suggestion_decisions '
+      'WHERE undone_at IS NOT NULL)',
       [trackId, field, value.trim(), source],
     );
     if (r.isEmpty) continue;
@@ -236,20 +216,13 @@ class CloudCache {
 
   void put(String sha, CloudAnalysis a) {
     cat.db.execute(
-      'INSERT OR REPLACE INTO cloud_analysis_cache (audio_sha256, gemini_model, bpm, '
-      'half_or_double_bpm, camelot_key, musical_key, energy, primary_genre, subgenre, '
+      'INSERT OR REPLACE INTO cloud_analysis_cache (audio_sha256, gemini_model, energy, '
       'mood_tags_json, intro_end_sec, outro_start_sec, cue_points_json, analyzed_at) '
-      'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      'VALUES (?,?,?,?,?,?,?,?)',
       [
         sha,
         a.model,
-        a.bpm,
-        a.halfOrDoubleBpm,
-        a.camelotKey,
-        a.musicalKey,
         a.energy,
-        a.primaryGenre,
-        a.subgenre,
         jsonEncode(a.moodTags),
         a.introEndSec,
         a.outroStartSec,
@@ -263,18 +236,13 @@ class CloudCache {
       cat.db.select('SELECT COUNT(*) AS n FROM cloud_analysis_cache').first['n']
           as int;
 
-  /// Puts a cached analysis on [trackId]: the `analysis` row (BPM, key,
-  /// energy, intro/outro, cues) and BPM, key and genre as suggestions
-  /// handled by the DJ's [ApplyMode].
-  void applyTo(int trackId, CloudAnalysis a, {bool cached = false}) {
+  /// Puts an analysis on [trackId]: energy, intro/outro, cues and mood. The
+  /// BPM and key already there are left alone.
+  void applyTo(int trackId, CloudAnalysis a) {
     AnalysisStore(cat).storeCloud(
       trackId,
       method: a.model,
       version: 'cloud',
-      bpm: a.bpm,
-      bpmAlt: a.halfOrDoubleBpm,
-      musicalKey: a.musicalKey,
-      camelot: a.camelotKey,
       energy: a.energy,
       introEndMs: a.introEndSec == null
           ? null
@@ -287,20 +255,6 @@ class CloudCache {
           {'label': c.label, 'ms': (c.sec * 1000).round()},
       ],
       warnings: [if (a.moodTags.isNotEmpty) 'Mood: ${a.moodTags.join(', ')}'],
-    );
-    final alt = a.halfOrDoubleBpm == null
-        ? ''
-        : ' It could also be counted as ${a.halfOrDoubleBpm!.toStringAsFixed(1)} BPM.';
-    suggestAndApply(
-      cat,
-      trackId,
-      {'bpm': a.bpm?.toStringAsFixed(1), 'key': a.camelotKey, 'genre': a.genre},
-      source: 'Gemini audio',
-      evidence:
-          '${cached ? 'From the analysis cache (same audio seen before). ' : ''}'
-          'Heard by ${a.model} in a 25-second snippet.$alt',
-      confidence: 0.75,
-      mode: ApplyMode.of(cat),
     );
   }
 
@@ -315,7 +269,7 @@ class CloudCache {
       'OR a.analysed_at < c.analyzed_at)',
     );
     for (final r in rows) {
-      applyTo(r['id'] as int, CloudAnalysis.fromRow(r), cached: true);
+      applyTo(r['id'] as int, CloudAnalysis.fromRow(r));
     }
     return rows.length;
   }

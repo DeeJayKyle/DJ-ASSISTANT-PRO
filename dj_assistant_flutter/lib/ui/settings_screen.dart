@@ -90,6 +90,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             child: Column(
               children: [
                 choice('theme', 'Theme', [
+                  ('system', 'Same as Windows'),
                   ('dark', 'Dark'),
                   ('light', 'Light'),
                 ]),
@@ -98,6 +99,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ('musical', 'Musical (Am)'),
                 ]),
                 choice('accent', 'Accent', [
+                  ('blue', 'Blue'),
                   ('mint', 'Mint'),
                   ('cyan', 'Cyan'),
                   ('violet', 'Violet'),
@@ -110,8 +112,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ('reduced', 'Reduced'),
                 ]),
                 choice('surface', 'Panels', [
-                  ('glass', 'Glass'),
                   ('solid', 'Solid'),
+                  ('glass', 'Glass'),
                 ]),
               ],
             ),
@@ -124,12 +126,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 sw(
                   'autopilot',
                   'Autopilot',
-                  sub: 'DJ Assistant looks after your library by itself: it watches your music folders, analyses new songs, applies confident fixes (a title or artist that is already filled is never replaced without your review), fills empty fields from file names, and keeps playlist crates up to date. Every automatic change can be undone below.',
+                  sub: 'DJ Assistant looks after your library by itself: it watches your music folders, analyses new songs, applies confident fixes (artist and title only when the match is sure), fills empty fields from file names, and keeps playlist crates up to date. Every automatic change can be undone below.',
                 ),
                 sw(
                   'auto_artwork',
                   'Add missing cover art',
-                  sub: 'Songs whose files have no picture get the release cover found by the online analysers (Deezer, Apple, Discogs). A picture already in a file is never replaced. Needs writing to music files to be on.',
+                  sub: 'Songs whose files have no picture get the release cover found on YouTube Music. A picture already in a file is never replaced. Needs writing to music files to be on.',
                 ),
                 sw(
                   'auto_transcode_check',
@@ -139,7 +141,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 sw(
                   'auto_prep',
                   'Analyse new songs automatically',
-                  sub: 'After every scan, new songs get their artist and title from the file name if missing, BPM and key from Serato, then genre, year, album and label from the online analysers (majority wins), written into the files.',
+                  sub: 'After every scan, new songs get their artist and title from the file name if missing, BPM and key from Serato, then genre, year and album from your tag sources, written into the files.',
                 ),
                 Align(
                   alignment: Alignment.centerLeft,

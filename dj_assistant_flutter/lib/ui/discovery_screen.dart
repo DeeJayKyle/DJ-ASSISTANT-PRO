@@ -6,7 +6,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/crates.dart';
 import '../services/cloud/discovery.dart';
-import '../services/cloud/online_metadata_service.dart';
 import 'format.dart';
 import 'playlist_links_panel.dart';
 import 'state.dart';
@@ -103,13 +102,7 @@ class _DiscoveryScreenState extends ConsumerState<DiscoveryScreen> {
       return;
     }
     setState(() => _busy = true);
-    final r = await guard(
-      () => similarTo(
-        s.cat,
-        have.$1,
-        lastfm: OnlineMetadataService.forCatalogue(s.cat, s.online, s.secrets),
-      ),
-    );
+    final r = await guard(() => similarTo(s.cat, have.$1));
     if (!mounted) return;
     setState(() {
       _busy = false;
@@ -233,8 +226,7 @@ class _DiscoveryScreenState extends ConsumerState<DiscoveryScreen> {
           Panel(
             title: 'Tracks like this one',
             subtitle:
-                'Sound-alikes from your library (Gemini Embedding vectors) and '
-                'similar tracks from Last.fm, when those are on.',
+                'Sound-alikes from your library (Gemini Embedding vectors).',
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -260,8 +252,7 @@ class _DiscoveryScreenState extends ConsumerState<DiscoveryScreen> {
                   const SizedBox(height: Space.x3),
                   if (_similar!.isEmpty)
                     const HintText(
-                      'Nothing yet: run Analyse with sound-alike vectors on, '
-                      'or turn on Last.fm.',
+                      'Nothing yet: run Analyse with sound-alike vectors on.',
                     ),
                   for (final (a, ti, id, score, src) in _similar!)
                     ListTile(

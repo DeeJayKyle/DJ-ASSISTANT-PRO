@@ -1,6 +1,7 @@
 import 'assistant_panel.dart';
 
 import 'dart:async';
+import 'dart:io' show FileSystemEntity;
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/gestures.dart'
@@ -13,12 +14,15 @@ import '../core/accounts.dart';
 import '../core/crates.dart';
 import '../core/jobs.dart';
 import '../online/http_online.dart' show appVersion;
+import '../services/files/file_tools.dart' show FileTool;
+import 'activity_log.dart';
 import 'format.dart';
 import 'screens.dart';
 import 'shortcuts_sheet.dart';
 import 'state.dart';
 import 'hubs.dart';
 import 'theme.dart';
+import 'tools_state.dart';
 import 'widgets.dart';
 
 class _Nav {
@@ -114,11 +118,19 @@ class _ShellState extends ConsumerState<Shell> {
   Future<void> _dropped(List<String> paths) async {
     setState(() => _dragging = false);
     if (paths.isEmpty) return;
+    // one folder, and a library to put it in: Import, with its preview
+    final session = ref.read(sessionProvider);
+    if (paths.length == 1 &&
+        FileSystemEntity.isDirectorySync(paths.single) &&
+        session.roots.list().isNotEmpty) {
+      ref
+          .read(toolsProvider.notifier)
+          .choose(FileTool.import, source: paths.single);
+      ref.read(viewProvider.notifier).go('import');
+      return;
+    }
     toast('Adding ${paths.length == 1 ? '1 item' : '${paths.length} items'}…');
-    final msg = await guard(
-      () => ref.read(sessionProvider).importMusic(paths),
-      bump: ref,
-    );
+    final msg = await guard(() => session.importMusic(paths), bump: ref);
     if (msg != null) toast(msg);
   }
 
@@ -145,7 +157,9 @@ class _ShellState extends ConsumerState<Shell> {
     final s = ref.read(sessionProvider);
     // write-through: catalogue changes waiting for their files
     try {
-      s.startFileSync();
+      s
+        ..startFileSync()
+        ..startRelink();
     } on Object {
       // a busy database: next tick
     }
@@ -175,6 +189,14 @@ class _ShellState extends ConsumerState<Shell> {
       final was = _prev[j.kind];
       if (was != null && live(was) && !live(j.state)) {
         changed = true;
+        if (j.message != null && j.kind != 'files') {
+          logActivity('${jobName(j.kind)}: ${j.message}');
+        }
+        // these say on their own page how it went
+        if (j.kind == 'files' || j.kind == 'serato_relink') {
+          _prev[j.kind] = j.state;
+          continue;
+        }
         final name = jobName(j.kind);
         toast(
           j.state == 'failed'
@@ -750,6 +772,7 @@ class _StatusBar extends ConsumerWidget {
     final s = ref.watch(sessionProvider);
     ref.watch(progressTickProvider);
     final on = ref.watch(onlineOnProvider);
+    final sync = ref.watch(settingsProvider)['sync_to_files'] == true;
     final sc = s.lastScan;
     final scanning =
         sc != null && (sc.state == 'running' || sc.state == 'paused');
@@ -757,116 +780,138 @@ class _StatusBar extends ConsumerWidget {
       for (final JobState j in s.jobs.all())
         if (j.state == 'running' || j.state == 'paused') j,
     ];
-    TextStyle st() => TextStyle(fontSize: DjType.caption, color: t.faint);
+    final st = TextStyle(fontSize: DjType.caption, color: t.faint);
+
+    Widget work(
+      String label,
+      int done,
+      int total,
+      VoidCallback open,
+      VoidCallback? cancel,
+    ) => Padding(
+      padding: const EdgeInsets.only(right: Space.x3),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          InkWell(
+            onTap: open,
+            child: Text(
+              total > 0 ? '$label $done/$total' : label,
+              style: st.copyWith(color: t.text),
+            ),
+          ),
+          const SizedBox(width: Space.x2),
+          SizedBox(
+            width: 80,
+            child: LinearProgressIndicator(
+              value: total > 0 ? (done / total).clamp(0.0, 1.0) : null,
+            ),
+          ),
+          if (cancel != null)
+            InkWell(
+              onTap: cancel,
+              child: Tooltip(
+                message: 'Cancel',
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: Space.x1),
+                  child: Icon(Icons.close, size: 14, color: t.muted),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+
     return Container(
       height: 28,
       padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: BoxDecoration(
+        color: t.panel,
         border: Border(top: BorderSide(color: t.line)),
       ),
       child: Row(
         children: [
-          Icon(Icons.circle, size: 8, color: t.ok),
-          const SizedBox(width: 6),
-          Text('Local catalogue', style: st()),
-          const SizedBox(width: 16),
-          Builder(
-            builder: (context) {
-              final set = ref.watch(settingsProvider);
-              final organise = set['organise_mode'] == true;
-              final tags = set['allow_file_changes'] == true;
-              final sync = set['sync_to_files'] == true;
-              final backups = set['write_backups'] == true;
-              final writable = organise || tags || sync;
-              return Tooltip(
-                message: sync
-                    ? backups
-                          ? 'Your changes to title, artist, album, genre, year, BPM and key are written into the music files, each after a verified backup, and can be rolled back. Turn it off in Settings → Changes to music files.'
-                          : 'Your changes to title, artist, album, genre, year, BPM and key are written straight into the music files (no backup copy is kept; Undo under Changes writes the old values back). Turn backups on or writing off in Settings → Changes to music files.'
-                    : writable
-                    ? '${organise ? 'Organise Files mode' : 'Tag writing'} is on: music files can change, but only after a preview you approve, with a verified backup or restorable copy. Turn it off in Settings → Changes to music files.'
-                    : 'Music files are only read. Tag writing and Organise Files mode are off.',
-                child: Row(
-                  children: [
-                    Icon(
-                      writable ? Icons.lock_open_outlined : Icons.lock_outline,
-                      size: 13,
-                      color: writable ? t.warn : t.faint,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      sync
-                          ? 'Changes write to files'
-                          : writable
-                          ? (organise ? 'Organise mode on' : 'Tag writing on')
-                          : 'Source files read-only',
-                      style: writable ? st().copyWith(color: t.warn) : st(),
-                    ),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  if (!scanning && active.isEmpty) ...[
+                    Icon(Icons.circle, size: 8, color: t.ok),
+                    const SizedBox(width: 6),
+                    Text('Ready', style: st),
                   ],
-                ),
-              );
-            },
+                  if (scanning)
+                    work(
+                      sc.state == 'paused' ? 'Scan paused' : 'Scanning',
+                      sc.filesProcessed + sc.unchanged,
+                      sc.filesFound,
+                      () => ref.read(viewProvider.notifier).go('activity'),
+                      s.scan.cancel,
+                    ),
+                  for (final j in active)
+                    work(
+                      '${jobName(j.kind)}${j.state == 'paused' ? ' (paused)' : ''}',
+                      j.done,
+                      j.total,
+                      () => ref.read(viewProvider.notifier).go(switch (j.kind) {
+                        'analysis' || 'hash' => 'activity',
+                        'online' || 'serato_sync' => 'analyse',
+                        'files' => _toolPage(ref),
+                        _ => 'suggestions',
+                      }),
+                      () => s.jobs.cancel(j.kind),
+                    ),
+                ],
+              ),
+            ),
           ),
-          const SizedBox(width: 16),
+          Tooltip(
+            message: sync
+                ? 'Tag changes are written into the music files. Turn it off in Settings → Changes to music files.'
+                : 'Tag changes stay in DJ Assistant. Turn writing on in Settings → Changes to music files.',
+            child: Icon(
+              sync ? Icons.edit_note : Icons.lock_outline,
+              size: 15,
+              color: t.faint,
+            ),
+          ),
+          const SizedBox(width: Space.x3),
           Tooltip(
             message: on.isEmpty
                 ? 'No online services are turned on'
-                : 'On: ${on.join(', ')}',
+                : 'Online: ${on.join(', ')}',
+            child: Icon(
+              on.isEmpty ? Icons.cloud_off_outlined : Icons.cloud_outlined,
+              size: 14,
+              color: on.isEmpty ? t.faint : t.accent,
+            ),
+          ),
+          const SizedBox(width: Space.x3),
+          InkWell(
+            onTap: () => showActivityLog(context),
             child: Row(
               children: [
-                Icon(
-                  Icons.circle,
-                  size: 8,
-                  color: on.isEmpty ? t.faint : t.accent,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  on.isEmpty
-                      ? 'Online services off'
-                      : 'Online: ${on.join(', ')}',
-                  style: st(),
-                ),
+                Icon(Icons.receipt_long_outlined, size: 14, color: t.muted),
+                const SizedBox(width: Space.x1),
+                Text('Activity log', style: st.copyWith(color: t.muted)),
               ],
             ),
           ),
-          if (scanning) ...[
-            const SizedBox(width: 16),
-            InkWell(
-              onTap: () => ref.read(viewProvider.notifier).go('activity'),
-              child: Text(
-                '${sc.state == 'paused' ? 'Scan paused' : 'Scanning'} ${sc.filesProcessed + sc.unchanged}/${sc.filesFound}',
-                style: st(),
-              ),
-            ),
-            const SizedBox(width: 6),
-            SizedBox(
-              width: 80,
-              child: LinearProgressIndicator(
-                value: sc.filesToRead > 0
-                    ? sc.filesProcessed / sc.filesToRead
-                    : null,
-              ),
-            ),
-          ],
-          for (final j in active) ...[
-            const SizedBox(width: 14),
-            InkWell(
-              onTap: () => ref.read(viewProvider.notifier).go(switch (j.kind) {
-                'analysis' || 'hash' => 'activity',
-                'online' || 'serato_sync' => 'analyse',
-                _ => 'suggestions',
-              }),
-              child: Text(
-                '${j.state == 'paused' ? '⏸' : '⟳'} ${jobName(j.kind)} ${j.done}/${j.total}',
-                style: st(),
-              ),
-            ),
-          ],
-          const Spacer(),
-          Text('v$appVersion', style: st()),
+          const SizedBox(width: Space.x3),
+          Text('v$appVersion', style: st),
         ],
       ),
     );
+  }
+
+  /// The page of the file tool that is working.
+  static String _toolPage(WidgetRef ref) {
+    for (final e in ref.read(toolsProvider).entries) {
+      if (e.value.busy == null) continue;
+      return e.key == FileTool.duplicates ? 'duplicates' : e.key.id;
+    }
+    return 'history';
   }
 }
 

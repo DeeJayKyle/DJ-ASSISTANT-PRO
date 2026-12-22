@@ -10,7 +10,7 @@ import 'package:dj_assistant/core/tag_writer.dart';
 import 'package:dj_assistant/online/online.dart';
 import 'package:dj_assistant/services/cloud/cloud_crew.dart' show fillFromNames;
 import 'package:dj_assistant/services/cloud/cover_art.dart';
-import 'package:dj_assistant/services/cloud/online_metadata_service.dart';
+import 'package:dj_assistant/services/cloud/tag_race.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -61,44 +61,6 @@ void main() {
       expect(usableCover(fakeJpeg(600, 600)), isTrue);
       expect(usableCover(fakeJpeg(100, 100)), isFalse);
       expect(usableCover(Uint8List.fromList(List.filled(5000, 60))), isFalse);
-    });
-
-    test('the track\'s own album first, then Deezer, Apple, Discogs', () {
-      const c = [
-        MetadataCandidate(
-          provider: 'discogs',
-          title: 't',
-          artist: 'a',
-          album: 'Single',
-          artworkUrl: 'https://discogs/x.jpg',
-        ),
-        MetadataCandidate(
-          provider: 'itunes',
-          title: 't',
-          artist: 'a',
-          album: 'The Album',
-          artworkUrl: 'https://apple/x.jpg',
-        ),
-        MetadataCandidate(
-          provider: 'deezer',
-          title: 't',
-          artist: 'a',
-          album: 'Single',
-          artworkUrl: 'https://deezer/x.jpg',
-        ),
-        MetadataCandidate(
-          provider: 'deezer',
-          title: 't',
-          artist: 'a',
-          artworkUrl: 'http://insecure/x.jpg',
-        ),
-      ];
-      expect(coverUrls(c, 'The Album'), [
-        'https://apple/x.jpg',
-        'https://deezer/x.jpg',
-        'https://discogs/x.jpg',
-      ]);
-      expect(coverUrls(c, null).first, 'https://deezer/x.jpg');
     });
   });
 
@@ -172,23 +134,29 @@ void main() {
         'SELECT path, artist, title FROM tracks WHERE id=?',
         [id],
       ).first;
-      LookupCache(cat).put(
-        LookupCache.keyOf(r['artist'] as String, r['title'] as String),
-        'deezer',
-        const [
-          MetadataCandidate(
-            provider: 'deezer',
-            title: 'Sunrise Groove',
-            artist: 'Lagos Lights',
-            artworkUrl: 'https://covers/one.jpg',
-          ),
-        ],
+      SourceCache(cat).put(
+        'ytmusic',
+        r['artist'] as String,
+        r['title'] as String,
+        const SourceMatch(
+          source: 'ytmusic',
+          title: 'Sunrise Groove',
+          artist: 'Lagos Lights',
+          confidence: 1,
+          artworkUrl: 'https://covers/one.jpg',
+        ),
       );
       final online = FakeCovers({'https://covers/one.jpg': fakeJpeg(600, 600)});
       final writer = SafeWriteService(cat, dataDir);
       final due = coverArtDue(cat);
       expect(due, contains(id));
-      final res = await addMissingCovers(cat, online, writer, due);
+      final res = await addMissingCovers(
+        cat,
+        online,
+        writer,
+        due,
+        race: TagRace(online, sources: const [], cache: SourceCache(cat)),
+      );
       // the copies of the same song (same artist and title) get it too
       expect(res.added, greaterThan(1));
       expect(online.asked, hasLength(1)); // downloaded once
@@ -216,6 +184,7 @@ void main() {
         FakeCovers({}),
         SafeWriteService(cat, dataDir),
         coverArtDue(cat),
+        race: TagRace(FakeCovers({}), sources: const []),
       );
       expect(res.added + res.notFound + res.failed, 0);
     });

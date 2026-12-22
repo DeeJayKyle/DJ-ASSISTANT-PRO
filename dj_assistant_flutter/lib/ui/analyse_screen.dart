@@ -4,8 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/cloud_cache.dart';
+import '../online/online.dart' show serviceInfo;
 import '../services/cloud/cloud_crew.dart';
 import '../services/cloud/gemini_cloud_service.dart';
+import '../services/cloud/tag_race.dart';
 import 'format.dart';
 import 'state.dart';
 import 'theme.dart';
@@ -38,56 +40,9 @@ Future<void> startOnlineAnalysis(WidgetRef ref, List<int> ids) async {
   ref.read(viewProvider.notifier).go('analyse');
 }
 
-/// One opt-in metadata service as the page lists it.
-class _Provider {
-  const _Provider(this.id, this.name, this.gives, {this.key});
-  final String id, name, gives;
-
-  /// What its key is called, when it needs one.
-  final String? key;
-}
-
-const _providers = [
-  _Provider(
-    'musicbrainz',
-    'MusicBrainz',
-    'Recording, release, label and original year. Free.',
-  ),
-  _Provider(
-    'deezer',
-    'Deezer',
-    'Album, release date, label, genre and sometimes BPM. Free, no key.',
-  ),
-  _Provider(
-    'itunes',
-    'Apple iTunes',
-    'Official title and artist spelling, album, year, genre and cover art. '
-        'Free, no key (about 20 lookups a minute, so asked only when needed).',
-  ),
-  _Provider(
-    'discogs',
-    'Discogs',
-    'Release, year, label and detailed styles (Deep House, Afro House…) '
-        'plus cover art. Free personal token.',
-    key: 'Discogs personal access token (discogs.com → Settings → Developers)',
-  ),
-  _Provider(
-    'getsongbpm',
-    'GetSongBPM',
-    'BPM and musical / Camelot key. Free key.',
-    key: 'GetSongBPM API key',
-  ),
-  _Provider(
-    'lastfm',
-    'Last.fm',
-    'Genre and mood tags, similar tracks for Discovery. Free key.',
-    key: 'Last.fm API key',
-  ),
-];
-
 /// Analysis → Analyse: the Cloud Analysis crew. Four stages (Scout,
-/// Librarian, Gemini Brain, Clerk) with live progress, pause and stop;
-/// Gemini and every metadata service are opt-in here.
+/// Tag race, Gemini Brain, Clerk) with live progress, pause and stop;
+/// Gemini and every tag source are opt-in here.
 class AnalyseScreen extends ConsumerStatefulWidget {
   const AnalyseScreen({super.key});
   @override
@@ -122,17 +77,43 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
     super.dispose();
   }
 
-  void _run() {
+  Future<void> _run() async {
     final s = ref.read(sessionProvider);
-    final target = ref.read(analyseTargetProvider);
-    guard(
-      () => s.runAnalyse(scope: scope, ids: scope == 'ids' ? target?.$2 : null),
+    final ids = scope == 'ids' ? ref.read(analyseTargetProvider)?.$2 : null;
+    // the first look at a whole library can be thousands of searches: say so
+    if (scope != 'ids') {
+      final e = estimateRace(s.cat, s.secrets, scope, ids);
+      final asked = s.cat.getSetting(wholeLibraryOk) == '1';
+      if (e.tracks > 0 && (!asked || scope == 'all')) {
+        final go = await confirm(
+          context,
+          title: 'Look up ${plural(e.tracks, 'track')}?',
+          message:
+              'All your tag sources are asked about each track. Genre and '
+              'year are replaced, and sure spelling corrections are made to '
+              'artist and title; every change is listed under Changes and '
+              'can be undone.'
+              '${e.googleSearches > 0 ? '\n\nThis takes about ${plural(e.googleSearches, 'Google lookup')} on your Gemini API key, and a second, thorough one for each song that still has a tag missing. Google may charge for searches beyond the free ones; see your quota in Google AI Studio.' : ''}'
+              '\n\nYou can pause or stop at any time and carry on later.',
+          ok: 'Start',
+        );
+        if (!go) return;
+      }
+      if (e.tracks > 0) s.cat.setSetting(wholeLibraryOk, '1');
+    }
+    await guard(
+      () => s.runAnalyse(scope: scope, ids: ids),
       done: 'The crew is on it…',
     );
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
-  Future<void> _setKey(String id, String name, String label) async {
+  Future<void> _setKey(
+    String id,
+    String name,
+    String label, {
+    String? turnOn,
+  }) async {
     final s = ref.read(sessionProvider);
     final v = await askText(
       context,
@@ -145,7 +126,7 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
     await guard(
       () {
         s.settings.setSecret(id, v);
-        s.settings.setService(id, true);
+        s.settings.setService(turnOn ?? id, true);
       },
       done: '$name is on. The key is kept in Windows Credential Manager.',
       bump: ref,
@@ -383,16 +364,16 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
     final gemini = Panel(
       title: 'Google Gemini',
       subtitle:
-          '$geminiFlashModel hears a 25-second snippet of each track and '
-          'judges the metadata; $geminiEmbeddingModel makes sound-alike '
-          'vectors. Your own API key, kept in Windows Credential Manager.',
+          '$geminiFlashModel hears a 25-second snippet of each track; '
+          '$geminiEmbeddingModel makes sound-alike vectors. Your own API '
+          'key, kept in Windows Credential Manager.',
       child: Column(
         children: [
           row(
             icon: Icons.auto_awesome_outlined,
             name: 'Gemini analysis',
             gives: services['gemini']?['has_key'] == true
-                ? 'BPM, key, energy, genre, mood, cue points and clean tags.'
+                ? 'Energy, mood and cue points. BPM and key come from Serato.'
                 : 'Add your Gemini API key (aistudio.google.com → Get API key).',
             on: geminiOn,
             extra: TextButton(
@@ -432,9 +413,8 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
             padding: const EdgeInsets.only(top: Space.x2),
             child: HintText(
               'Sent to Google: a 25-second mono 64 kbps snippet (cut on this '
-              'computer by ffmpeg, then deleted), the file and folder name, '
-              'the current tags and what the services below found. Analyses '
-              'are cached by the audio\'s fingerprint (SHA-256), so a track '
+              'computer by ffmpeg, then deleted), the file name, artist, title '
+              'and genre. Analyses are cached by the audio\'s fingerprint (SHA-256), so a track '
               'is never sent twice. ${plural(s.cloudCache.size, 'track')} cached, '
               '${plural(s.embeddings.count, 'vector')} stored.',
             ),
@@ -443,38 +423,46 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
       ),
     );
 
+    final totals = tagSourceTotals(s.cat);
+    final geminiKey = services['gemini']?['has_key'] == true;
+    String how(TagSource a) {
+      final x = totals[a.id]!;
+      if (x.answered == 0) return '';
+      return '\nSo far: answered ${x.answered}, matched ${x.matched}, '
+          'won ${x.won}, ${x.averageSeconds!.toStringAsFixed(1)} s on average.';
+    }
+
     final providers = Panel(
-      title: 'Metadata services',
+      title: 'Tag sources',
       subtitle:
-          'Ground truth for the Judge, asked while Gemini listens, each at '
-          'its own fair-use speed. MusicBrainz and GetSongBPM are asked only '
-          'when the others leave something open, and answers are remembered '
-          'between runs. Only artist and title are sent.',
+          'Every source that is on is asked about a track at the same time. '
+          'The first to answer with both a genre and a year tags it. Only '
+          'artist and title are sent.',
       child: Column(
         children: [
-          for (final a in _providers)
+          for (final a in tagSources)
             row(
-              icon: Icons.public,
-              name: a.name,
-              gives: a.gives,
-              on: services[a.id]?['enabled'] == true,
-              extra: a.key == null
-                  ? null
-                  : TextButton(
-                      onPressed: () => _setKey(a.id, a.name, a.key!),
-                      child: Text(
-                        services[a.id]?['has_key'] == true
-                            ? 'Change key'
-                            : 'Add key',
-                      ),
-                    ),
+              icon: a == googleSource
+                  ? Icons.search
+                  : Icons.smart_display_outlined,
+              name: serviceInfo(a.id)!.name,
+              gives:
+                  '${serviceInfo(a.id)!.gives}'
+                  '${a.key != null && !geminiKey ? ' Needs your Gemini API key.' : ''}'
+                  '${how(a)}',
+              on:
+                  services[a.id]?['enabled'] == true &&
+                  (a.key == null || geminiKey),
               onChanged: live
                   ? null
                   : (v) {
-                      if (v &&
-                          a.key != null &&
-                          services[a.id]?['has_key'] != true) {
-                        _setKey(a.id, a.name, a.key!);
+                      if (v && a.key != null && !geminiKey) {
+                        _setKey(
+                          'gemini',
+                          'Gemini',
+                          'Gemini API key (AIza…)',
+                          turnOn: a.id,
+                        );
                         return;
                       }
                       guard(() => s.settings.setService(a.id, v), bump: ref);
@@ -485,9 +473,7 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
             child: HintText(switch (mode) {
               ApplyMode.review => 'Review first: every finding waits under Changes until you accept it.',
               ApplyMode.fill => 'Fill empty fields: empty tags are filled at once; replacing a value waits under Changes.',
-              ApplyMode.confident =>
-                'Apply confident fixes: empty fields and fixes the Judge is at least '
-                    '${(confidentFix * 100).round()}% sure of are written at once. Undo is under Changes.',
+              ApplyMode.confident => 'Automatic: genre and year are replaced, empty albums are filled, and artist and title are corrected only when the match is sure. Everything can be undone under Changes.',
             }),
           ),
         ],
@@ -497,9 +483,9 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
     return PageFrame(
       title: 'Analyse',
       subtitle:
-          'The Cloud Analysis crew: Gemini hears each track and judges its '
-          'tags against MusicBrainz, Deezer, GetSongBPM and Last.fm. '
-          'Findings go to Changes.',
+          'Your tag sources race to fill genre, year, artist and title; '
+          'Gemini hears energy, mood and cues. Everything is listed under '
+          'Changes.',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

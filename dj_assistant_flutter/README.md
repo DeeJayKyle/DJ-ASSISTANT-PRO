@@ -1,4 +1,4 @@
-# DJ Assistant 2.x (Flutter)
+# DJ Assistant (Flutter)
 
 The current DJ Assistant release: a local-first Windows app for organising, analysing and preparing a DJ library alongside Serato. See the [main README](../README.md) for what it does, how it keeps the library safe and how to install it.
 
@@ -19,9 +19,10 @@ On Linux the tests need the desktop build tools CI installs (`libgtk-3-dev libx1
 
 | Folder | What's in it |
 |---|---|
-| `lib/core/` | Catalogue, scanning, crates, suggestions and auto-prep, safe tag writing, Organise Files, Serato readers, upgrades, exports |
+| `lib/core/` | Catalogue, scanning, crates, suggestions and auto-prep, safe tag writing, file operations with undo, Serato crates and library, upgrades, exports |
 | `lib/online/` | Every network call (off until each service is turned on) |
-| `lib/services/cloud/` | ffmpeg snippets, online metadata, Gemini, the 4-stage crew and Discovery (ffmpeg.exe comes from `scripts/fetch_ffmpeg.ps1`, never committed) |
+| `lib/services/cloud/` | ffmpeg snippets, the tag race, Gemini, the 4-stage crew and Discovery (ffmpeg.exe comes from `scripts/fetch_ffmpeg.ps1`, never committed) |
+| `lib/services/files/` | The six file tools |
 | `lib/ui/` | Screens and widgets |
 | `test/` | Service, golden and screen-layout tests (synthetic files and temporary copies only) |
 | `integration_test/` | Drives the real app on Linux and Windows |
