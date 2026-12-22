@@ -123,7 +123,7 @@ class FakeSources extends Online {
   List<YtItem> songs = const [], videos = const [];
   Map<String, YtVideoInfo> info = const {};
   int? albumYear;
-  GoogleTrack? google;
+  GoogleTrack? google, googleDeep;
   Object? googleFails, youtubeFails;
   Completer<void>? googleGate, songsGate, videosGate;
   final calls = <String>[];
@@ -153,7 +153,17 @@ class FakeSources extends Online {
       info[videoId] ?? const YtVideoInfo();
 
   @override
-  Future<GoogleTrack?> googleTrack(String k, String a, String t) async {
+  Future<GoogleTrack?> googleTrack(
+    String k,
+    String a,
+    String t, {
+    String? fileName,
+  }) async {
+    if (fileName != null) {
+      calls.add('google deep');
+      if (googleFails != null) throw googleFails!;
+      return googleDeep;
+    }
     calls.add('google');
     running++;
     if (running > peak) peak = running;
@@ -654,10 +664,12 @@ void main() {
         (x) async => t.lookup('A', x),
       );
       expect(o.peak, 4);
-      expect(o.calls, hasLength(8));
+      // each was searched a second time, thoroughly, as nothing was found
+      expect(o.calls.where((c) => c == 'google'), hasLength(8));
+      expect(o.calls.where((c) => c == 'google deep'), hasLength(8));
       await t.lookup('A', 'T3'); // "not found" is remembered too
-      expect(o.calls, hasLength(8));
-      expect(t.stats['google_search']!.cached, 1);
+      expect(o.calls, hasLength(16));
+      expect(t.stats['google_search']!.cached, 2);
     });
 
     test(
@@ -683,6 +695,58 @@ void main() {
         expect(cat.db.select('SELECT 1 FROM metadata_lookup_cache'), isEmpty);
       },
     );
+
+    test('what YouTube cannot fix is forced through Google', () async {
+      final o = FakeSources()
+        ..songs =
+            [_fisher] // no genre, no year
+        ..googleDeep = const GoogleTrack(
+          title: 'Losing It',
+          artist: 'FISHER',
+          genre: 'Tech House',
+          year: 2018,
+        );
+      final r = await race(o)
+          .lookup('Fisher', 'Losing It', fileName: 'Fisher - Losing It');
+      expect(o.calls.last, 'google deep');
+      expect((r.values['genre'], r.values['year']), ('Tech House', '2018'));
+      expect(r.from['genre'], 'Google Search');
+      // nothing missing: no second search
+      o
+        ..calls.clear()
+        ..google = google('House');
+      await race(o).lookup('Fisher', 'Losing It', wantAlbum: true);
+      expect(o.calls, isNot(contains('google deep')));
+    });
+
+    test('the forced answer must be this song, by tags or file name', () async {
+      final o = FakeSources()
+        ..googleDeep = const GoogleTrack(
+          title: 'Losing It',
+          artist: 'Fisher',
+          genre: 'Tech House',
+          year: 2018,
+        );
+      final t = race(o, on: [googleSource]);
+      final byName = await t.lookup(
+        '',
+        'track 7',
+        fileName: '07_fisher-losing_it-128',
+      );
+      expect(byName.values['genre'], 'Tech House');
+      final other = await t.lookup('Bob', 'Sun', fileName: 'Bob - Sun');
+      expect(other.winner, isNull);
+      expect(other.lookedUp, isTrue);
+    });
+
+    test('Google out of quota: the track is tried again next run', () async {
+      final o = FakeSources()
+        ..songs = [_fisher]
+        ..googleFails = SourceDownException('quota');
+      final r = await race(o).lookup('Fisher', 'Losing It');
+      expect(r.values['album'], 'Losing It');
+      expect(r.lookedUp, isFalse);
+    });
 
     test('statistics add up over runs', () async {
       final cat = Catalogue.inMemory();
@@ -755,6 +819,21 @@ void main() {
       // what the DJ undid is not done again by itself
       expect(applyRace(c, id, found, ApplyMode.confident), 0);
       expect(now(id)['genre'], 'Dance');
+    });
+
+    test("the artist's usual genre fills an empty genre only", () {
+      const usual = RaceResult(
+        winner: 'Google Search',
+        values: {'genre': 'Techno'},
+        from: {'genre': 'Google Search'},
+        fillOnly: {'genre'},
+        asked: 1,
+      );
+      final full = addTrack(c, 'a.mp3', genre: 'House');
+      final empty = addTrack(c, 'b.mp3');
+      expect(applyRace(c, full, usual, ApplyMode.confident), 0);
+      expect(applyRace(c, empty, usual, ApplyMode.confident), 1);
+      expect(now(empty)['genre'], 'Techno');
     });
 
     test('Review first applies nothing', () {

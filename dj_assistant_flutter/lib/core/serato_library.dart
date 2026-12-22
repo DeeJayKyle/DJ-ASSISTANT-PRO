@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -53,6 +54,30 @@ class SeratoCrate {
   String? get parent =>
       parts.length < 2 ? null : parts.sublist(0, parts.length - 1).join('%%');
   int get depth => parts.length - 1;
+}
+
+/// A file that moved, as Serato's crates and library must follow it.
+class SeratoRelink {
+  SeratoRelink(this.kind, this.from, this.to, [this._detail]);
+
+  /// `move`: the file is now at [to]. `replace`: [from] was trashed because
+  /// [to] is the same song, so crates list [to] instead. `restore`: takes a
+  /// `replace` back ([from] is the copy that stayed, [to] the one restored).
+  final String kind, from, to;
+  final String? _detail;
+
+  /// Per crate file, what a `replace` did there: "swap" or "drop".
+  final did = <String, String>{};
+
+  String? get detailJson => did.isEmpty ? _detail : jsonEncode(did);
+  Map<String, Object?> get _undo {
+    try {
+      final j = jsonDecode(_detail ?? '{}');
+      return j is Map<String, Object?> ? j : const {};
+    } on FormatException {
+      return const {};
+    }
+  }
 }
 
 /// What Serato's own analysis found for a track (database V2 or the tags
@@ -505,6 +530,83 @@ class SeratoLibrary {
       File(tmp).writeAsBytesSync(now.bytes, flush: true);
       File(tmp).renameSync(databasePath);
       return (now.tracks, now.fields);
+    });
+  }
+
+  /// Makes every crate and the library follow [links], in order. Returns
+  /// (crates changed, library tracks changed). A replaced track keeps its
+  /// entry in Serato's library (Serato shows it as missing); only crates
+  /// point to the copy that stayed.
+  (int, int) relink(List<SeratoRelink> links) {
+    _check();
+    final mine = [
+      for (final l in links)
+        if ((relative(l.from), relative(l.to)) case (
+          final String f,
+          final String t,
+        ))
+          (l, f, t),
+    ];
+    if (mine.isEmpty) return (0, 0);
+    // every track of every crate, so only crates that change are written
+    final changed = <String, List<String>>{};
+    for (final c in crates()) {
+      final paths = [...c.paths];
+      final keys = [for (final x in paths) pathKey(x)];
+      final has = keys.toSet();
+      var touched = false;
+      for (final (l, from, to) in mine) {
+        final f = pathKey(from), t = pathKey(to);
+        final undone = l.kind == 'restore'
+            ? l._undo[pathKey(c.file)] as String?
+            : null;
+        if (!has.contains(f) || (l.kind == 'restore' && undone == null)) {
+          continue;
+        }
+        final i = keys.indexOf(f);
+        touched = true;
+        if (undone == 'drop') {
+          paths.insert(i + 1, to);
+          keys.insert(i + 1, t);
+          has.add(t);
+        } else if (l.kind == 'replace' && has.contains(t)) {
+          paths.removeAt(i);
+          keys.removeAt(i);
+          has.remove(f);
+          l.did[pathKey(c.file)] = 'drop';
+        } else {
+          paths[i] = to;
+          keys[i] = t;
+          has
+            ..remove(f)
+            ..add(t);
+          if (l.kind == 'replace') l.did[pathKey(c.file)] = 'swap';
+        }
+      }
+      if (touched) changed[c.name] = paths;
+    }
+    final moves = [
+      for (final (l, f, t) in mine)
+        if (l.kind == 'move') (f, t),
+    ];
+    final db = File(databasePath);
+    final hasDb = db.existsSync() && moves.isNotEmpty;
+    if (hasDb && db.lengthSync() > _maxFileBytes) {
+      _no("Serato's library is too large to change.");
+    }
+    final inDb = hasDb
+        ? relinkSeratoDatabase(db.readAsBytesSync(), moves).$2
+        : 0;
+    if (changed.isEmpty && inDb == 0) return (0, 0);
+    return _change('Follow moved files', () {
+      if (inDb > 0) {
+        final (bytes, _) = relinkSeratoDatabase(db.readAsBytesSync(), moves);
+        final tmp = '$databasePath.djassistant-tmp';
+        File(tmp).writeAsBytesSync(bytes, flush: true);
+        File(tmp).renameSync(databasePath);
+      }
+      changed.forEach(_write);
+      return (changed.length, inDb);
     });
   }
 

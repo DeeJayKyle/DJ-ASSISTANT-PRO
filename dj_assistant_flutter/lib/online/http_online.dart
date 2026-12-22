@@ -135,8 +135,9 @@ class HttpOnline extends Online {
   Future<GoogleTrack?> googleTrack(
     String apiKey,
     String artist,
-    String title,
-  ) async {
+    String title, {
+    String? fileName,
+  }) async {
     for (var attempt = 0; ; attempt++) {
       final r = await _send(
         () => web.post(
@@ -150,7 +151,11 @@ class HttpOnline extends Online {
               {
                 'role': 'user',
                 'parts': [
-                  {'text': googleTrackPrompt(artist, title, djGenres)},
+                  {
+                    'text': fileName == null
+                        ? googleTrackPrompt(artist, title, djGenres)
+                        : googleDeepPrompt(artist, title, fileName, djGenres),
+                  },
                 ],
               },
             ],
@@ -158,11 +163,13 @@ class HttpOnline extends Online {
               {'google_search': <String, Object?>{}},
             ],
             'generationConfig': {
-              'thinkingConfig': {'thinkingLevel': 'low'},
+              'thinkingConfig': {
+                'thinkingLevel': fileName == null ? 'low' : 'medium',
+              },
             },
           }),
         ),
-        timeout: const Duration(seconds: 40),
+        timeout: Duration(seconds: fileName == null ? 40 : 90),
         prefix: 'Google Search',
       );
       if (r.statusCode == 429) {

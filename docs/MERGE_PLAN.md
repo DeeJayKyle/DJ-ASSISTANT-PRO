@@ -27,6 +27,7 @@ DJ Assistant Pro stays the app. It is Flutter/Dart; CrateMate is Python with a R
 | Import music, Clean up source folder, Convert FLAC to MP3, Batch rename with AI | **Add** |
 | Remove duplicates + trash, Sort into genre folders, Fixed DJ genre list, Tag source statistics | **Add** |
 | Discovery and playlist links, Assistant, Crate templates | **Keep** |
+| Google fixes what YouTube can't (added later) | **Add**: a second, thorough Google search for every tag still missing; tracks Google could not be asked about stay queued |
 | Cover art, fake-bitrate check, duplicates by name, Undo | **Keep** the existing versions; covers now come from YouTube Music and YouTube art tracks |
 
 ### UI

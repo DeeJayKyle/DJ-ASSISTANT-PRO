@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import 'autopilot.dart';
 import 'catalogue.dart';
+import 'file_ops.dart' show trashFolder;
 import 'tags.dart';
 
 /// Optional folder watching (1.x `watcher.rs`): new or changed music files in
@@ -67,7 +68,11 @@ class FolderWatcher {
     if (classifyExtension(ext) == ExtKind.other || !File(path).existsSync()) {
       return;
     }
-    if (name.startsWith('.') || name.contains('.djassistant-')) return;
+    if (name.startsWith('.') ||
+        name.contains('.djassistant-') ||
+        p.split(path).contains(trashFolder)) {
+      return;
+    }
     final known = cat.db.select('SELECT 1 FROM tracks WHERE path=?', [
       path,
     ]).isNotEmpty;
@@ -114,7 +119,7 @@ class FolderWatcher {
           'title': m?.title,
           'genre': m?.genre,
           'suggested_folder': suggested,
-          'note': "Suggestion only. DJ Assistant does not move files; moving them would break Serato's links to them.",
+          'note': "Suggestion only. Genre folders can move it for you, and Serato's crates follow.",
         };
       }(),
   ];

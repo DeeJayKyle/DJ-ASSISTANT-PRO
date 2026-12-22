@@ -166,6 +166,59 @@ SeratoDbUpdate updateSeratoDatabase(
   return SeratoDbUpdate(result, tracks, fields);
 }
 
+/// Changes the path (`pfil`) of tracks in a `database V2` file's [bytes]:
+/// each of [moves] (from, to), in order, so a file that moved twice ends up
+/// right. Paths are compared without case. Everything else in the file is
+/// copied byte for byte. Returns the new bytes and how many tracks changed.
+(Uint8List, int) relinkSeratoDatabase(
+  Uint8List bytes,
+  List<(String, String)> moves,
+) {
+  final top = _strict(bytes, 'library (database V2)');
+  final paths = <int, String>{};
+  final at = <String, List<int>>{};
+  for (final (i, c) in top.indexed) {
+    if (c.tag != 'otrk') continue;
+    final path = _pathOf(c.data);
+    if (path == null) continue;
+    paths[i] = path;
+    (at[path.toLowerCase()] ??= []).add(i);
+  }
+  final changed = <int>{};
+  for (final (from, to) in moves) {
+    final hits = at.remove(from.toLowerCase());
+    if (hits == null) continue;
+    for (final i in hits) {
+      paths[i] = to;
+      changed.add(i);
+    }
+    (at[to.toLowerCase()] ??= []).addAll(hits);
+  }
+  if (changed.isEmpty) return (bytes, 0);
+  final out = BytesBuilder(copy: false);
+  for (final (i, c) in top.indexed) {
+    if (!changed.contains(i)) {
+      _put(out, c.tag, c.data);
+      continue;
+    }
+    final track = BytesBuilder(copy: false);
+    for (final x in _strict(c.data, 'library (database V2)')) {
+      _put(track, x.tag, x.tag == 'pfil' ? _utf16(paths[i]!) : x.data);
+    }
+    _put(out, 'otrk', track.takeBytes());
+  }
+  final result = out.takeBytes();
+  // read it back: the same tracks in the same order, or nothing is written
+  final after = _strict(result, 'updated library');
+  if (after.length != top.length ||
+      paths.entries.any((e) => _pathOf(after[e.key].data) != e.value)) {
+    throw SeratoLibraryException(
+      "The updated Serato library didn't check out, so it was not saved.",
+    );
+  }
+  return (result, changed.length);
+}
+
 String? _pathOf(Uint8List otrk) {
   for (final x in _strict(otrk, 'library (database V2)')) {
     if (x.tag == 'pfil') return _text(x.data);

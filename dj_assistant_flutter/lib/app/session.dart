@@ -10,6 +10,7 @@ import '../core/cloud_cache.dart';
 import '../core/embeddings.dart';
 import '../core/crates.dart';
 import '../core/dj_export.dart';
+import '../core/file_ops.dart';
 import '../core/file_sync.dart';
 import '../core/health.dart';
 import '../core/jobs.dart';
@@ -61,6 +62,7 @@ class AppSession {
        secrets = secrets ?? platformSecrets(),
        jobs = jobs ?? JobsController() {
     forgetRetiredServices(cat, this.secrets);
+    FileOps(cat).recover();
     scan = ScanService(dbPath);
     _scanSub = scan.progress.listen((s) => lastScan = s);
   }

@@ -256,10 +256,16 @@ class GoogleTrack {
     required this.artist,
     this.genre,
     this.year,
+    this.album,
+    this.artistGenre = false,
   });
   final String title, artist;
-  final String? genre;
+  final String? genre, album;
   final int? year;
+
+  /// The genre is what the artist usually makes, because no page names one
+  /// for this track. Good for an empty genre, not for replacing one.
+  final bool artistGenre;
 }
 
 /// The question Gemini answers from a live Google search (ported from
@@ -271,12 +277,39 @@ Artist: ${artist.isEmpty ? '(unknown)' : artist}
 Title: $title
 
 Reply with only a JSON object, no other text:
-{"found": true, "artist": "...", "title": "...", "genre": "...", "year": "YYYY"}
+{"found": true, "artist": "...", "title": "...", "album": "...", "genre": "...", "year": "YYYY"}
 
 - artist and title: as officially released (spelling and capitalisation); the title without remix or mix info.
 - genre: the track's main genre as listed by its label, Beatport or Discogs. Use one of these when one fits: ${genres.join(', ')}.
 - year: the year the track was first released (not a re-release, compilation or upload date).
+- album: the album, EP or single it was first released on (not a compilation or DJ mix); "" when the results don't say.
 - If the search results don't clearly identify this exact track, reply {"found": false}. Never guess.
+''';
+
+/// The second, thorough question, for tracks the first round left with a
+/// tag missing.
+String googleDeepPrompt(
+  String artist,
+  String title,
+  String fileName,
+  List<String> genres,
+) =>
+    '''
+Find this music track with Google. A first search did not settle it, so be thorough: run several searches before you answer.
+Artist: ${artist.isEmpty ? '(unknown)' : artist}
+Title: $title
+File name: $fileName
+
+Try, one after the other: the artist and title together; the title with likely spelling corrections; the title without remix, feat. or mix info; the file name without track numbers, BPM, key and web addresses; and the track on Beatport, Discogs, Spotify, Apple Music, Bandcamp, SoundCloud, Traxsource, Shazam and Wikipedia.
+
+Reply with only a JSON object, no other text:
+{"found": true, "artist": "...", "title": "...", "album": "...", "genre": "...", "genre_from": "track", "year": "YYYY"}
+
+- artist and title: as officially released; the title without remix or mix info. It must be the same song as above, not another song by the artist.
+- album: the album, EP or single it was first released on; "" when no page says.
+- genre: use one of these when one fits: ${genres.join(', ')}. When no page gives a genre for this track, use the genre the artist is known for and set "genre_from" to "artist".
+- year: the year the track was first released; "" when no page says. Never guess a year.
+- Reply {"found": false} only when no search finds this song.
 ''';
 
 /// Gemini's answer to [googleTrackPrompt]. Null unless it named the track
@@ -306,5 +339,7 @@ GoogleTrack? parseGoogleTrack(Object? answer) {
     artist: s('artist'),
     genre: s('genre').isEmpty ? null : s('genre'),
     year: _year(s('year')),
+    album: s('album').isEmpty ? null : s('album'),
+    artistGenre: s('genre_from').toLowerCase() == 'artist',
   );
 }

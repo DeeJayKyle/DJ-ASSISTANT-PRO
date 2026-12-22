@@ -46,12 +46,14 @@ abstract class Online {
       _na('YouTube lookups');
 
   /// What a live Google search says about a track, read by Gemini. Null when
-  /// the search does not clearly find it.
+  /// the search does not clearly find it. With [fileName] it searches again
+  /// more thoroughly, several ways.
   Future<GoogleTrack?> googleTrack(
     String apiKey,
     String artist,
-    String title,
-  ) async => _na('Google searches');
+    String title, {
+    String? fileName,
+  }) async => _na('Google searches');
 
   /// The bytes at [url] (cover images), at most [maxBytes].
   Future<Uint8List> fetchBytes(String url, {int maxBytes = 4 << 20}) async =>
@@ -147,10 +149,12 @@ const onlineServices = <ServiceInfo>[
   ServiceInfo(
     'google_search',
     'Google Search (AI)',
-    'Genre, year and the official spelling of artist and title, from a live '
-        'Google search that Gemini reads.',
-    'The artist and title text of tracks being looked up. Never audio, file '
-        'paths or listening history. Uses your Gemini API key; Google counts '
+    'Genre, year, album and the official spelling of artist and title, '
+        'from a live Google search that Gemini reads. Whatever YouTube '
+        'cannot fix is searched on Google a second time, more thoroughly.',
+    'The artist and title text of tracks being looked up, and the file '
+        'name (without its folder) when a second, thorough search is needed. '
+        'Never audio or listening history. Uses your Gemini API key; Google counts '
         'each search against its quota and may charge for searches beyond the '
         'free ones.',
   ),

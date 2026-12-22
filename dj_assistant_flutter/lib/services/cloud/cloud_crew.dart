@@ -34,7 +34,8 @@ const crewStages = [
   (
     'Tag race',
     'Asks Google Search, YouTube Music and YouTube at once; the first with '
-        'genre and year wins.',
+        'genre and year wins. Google searches again, harder, for whatever '
+        'is still missing.',
   ),
   (
     'Gemini Brain',
@@ -232,15 +233,16 @@ RaceEstimate estimateRace(
 /// listed under Changes and can be undone. Returns how many were applied.
 int applyRace(Catalogue cat, int trackId, RaceResult result, ApplyMode mode) {
   if (result.winner == null) return 0;
-  final album = cat.db.select(
-    'SELECT COALESCE(u.album, t.album) AS v FROM tracks t '
-    'LEFT JOIN track_user u ON u.track_id=t.id WHERE t.id=?',
+  final now = cat.db.select(
+    'SELECT COALESCE(u.album, t.album) AS album, COALESCE(u.genre, t.genre) AS genre '
+    'FROM tracks t LEFT JOIN track_user u ON u.track_id=t.id WHERE t.id=?',
     [trackId],
-  ).firstOrNull?['v'];
-  final hasAlbum = '${album ?? ''}'.trim().isNotEmpty;
+  ).firstOrNull;
+  bool has(String f) => '${now?[f] ?? ''}'.trim().isNotEmpty;
   var n = 0;
   for (final MapEntry(key: field, :value) in result.values.entries) {
-    if (field == 'album' && hasAlbum) continue;
+    if (field == 'album' && has('album')) continue;
+    if (result.fillOnly.contains(field) && has(field)) continue;
     n += suggestAndApply(
       cat,
       trackId,
@@ -431,7 +433,7 @@ JobBody cloudCrewJob(
     // half.
     final heardShas = <String>{};
     var analysed = 0, embedded = 0, listened = 0;
-    var raced = 0, tagged = 0, applied = 0, suggested = 0;
+    var raced = 0, tagged = 0, waiting = 0, applied = 0, suggested = 0;
     // one request per distinct audio: copies of a file share the answer
     final bySha = <String, List<_Track>>{};
     for (final t in tracks) {
@@ -461,6 +463,7 @@ JobBody cloudCrewJob(
           t.artist,
           t.title,
           wantAlbum: t.album.isEmpty,
+          fileName: p.basenameWithoutExtension(t.fileName),
         );
         final before = _pending(cat, t.id);
         applied += applyRace(cat, t.id, r, mode);
@@ -473,6 +476,7 @@ JobBody cloudCrewJob(
             [t.id, nowMs()],
           );
         }
+        if (r.retryLater) waiting++;
         ctx.tick();
       } on Object catch (e) {
         note(e);
@@ -621,7 +625,8 @@ JobBody cloudCrewJob(
     if (needMeta.isNotEmpty) {
       steps.add(
         'the tag sources found $tagged of ${needMeta.length} track(s)'
-        '${race.summary.isEmpty ? '' : ' (${race.summary})'}',
+        '${race.summary.isEmpty ? '' : ' (${race.summary})'}'
+        '${waiting > 0 ? '; $waiting could not be searched on Google and will be tried again next run' : ''}',
       );
     }
 

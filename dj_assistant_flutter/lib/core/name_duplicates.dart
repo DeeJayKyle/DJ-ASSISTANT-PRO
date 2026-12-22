@@ -29,11 +29,32 @@ const nameDuplicateSimilarity = 0.92;
           .toSet()
           .toList()
         ..sort();
-  return (
-    parts.join(' '),
-    baseTitle(title),
-    (detectVersionLabels(title) ?? '').toLowerCase(),
-  );
+  return (parts.join(' '), baseTitle(title), _version(title));
+}
+
+final _brackets = RegExp(r'[(\[{]([^)\]}]*)[)\]}]');
+final _plainVersion = RegExp(
+  r'\b(original|extended|club|radio|short|long|full|edit|mix|version|cut|'
+  r'dub|remix|rmx|remaster(ed)?|the|\d{4})\b',
+);
+
+/// The version part of a title. A named remix keeps its name, so "(Skrillex
+/// Remix)" and "(Bob Sinclar Remix)" are two different tracks.
+String _version(String title) {
+  final label = detectVersionLabels(title)?.toLowerCase();
+  if (label == null) return '';
+  final f = fold(title);
+  final dash = f.lastIndexOf(' - ');
+  final parts = [
+    for (final m in _brackets.allMatches(f)) m[1]!,
+    if (dash >= 0) f.substring(dash + 3).replaceAll(_brackets, ' '),
+  ];
+  final names = [
+    for (final x in parts)
+      if (detectVersionLabels('($x)') != null)
+        baseTitle(x.replaceAll(_plainVersion, ' ')),
+  ].where((x) => x.isNotEmpty).toList()..sort();
+  return names.isEmpty ? label : '$label ${names.join(' ')}';
 }
 
 /// Levenshtein distance of [a] and [b], or more than [max] (as max + 1)
@@ -115,6 +136,8 @@ List<NameDuplicateGroup> findNameDuplicates(
         // sorted by length: once too long, every later one is too
         if (sj.length * nameDuplicateSimilarity > si.length) break;
         if (used.contains(j)) continue;
+        // "Part 1" and "Part 2" are different tracks
+        if (_digits(si) != _digits(sj)) continue;
         if (nameSimilarity(si, sj) >= nameDuplicateSimilarity) {
           group.add(b[j].$2);
           used.add(j);
@@ -125,6 +148,9 @@ List<NameDuplicateGroup> findNameDuplicates(
   }
   return out;
 }
+
+String _digits(String s) =>
+    RegExp(r'\d+').allMatches(s).map((m) => m[0]).join(' ');
 
 String _str((String, String, String) k) => '${k.$1} ${k.$2}';
 

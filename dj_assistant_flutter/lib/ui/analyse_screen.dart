@@ -93,7 +93,7 @@ class _AnalyseScreenState extends ConsumerState<AnalyseScreen> {
               'year are replaced, and sure spelling corrections are made to '
               'artist and title; every change is listed under Changes and '
               'can be undone.'
-              '${e.googleSearches > 0 ? '\n\nThis can take up to ${plural(e.googleSearches, 'Google search', 'Google searches')} on your Gemini API key. Google may charge for searches beyond the free ones; see your quota in Google AI Studio.' : ''}'
+              '${e.googleSearches > 0 ? '\n\nThis takes about ${plural(e.googleSearches, 'Google lookup')} on your Gemini API key, and a second, thorough one for each song that still has a tag missing. Google may charge for searches beyond the free ones; see your quota in Google AI Studio.' : ''}'
               '\n\nYou can pause or stop at any time and carry on later.',
           ok: 'Start',
         );

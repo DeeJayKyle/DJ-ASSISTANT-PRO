@@ -54,6 +54,7 @@ class SourceMatch {
     this.album,
     this.artworkUrl,
     this.trusted = true,
+    this.artistGenre = false,
   });
   final String source, title, artist;
 
@@ -64,6 +65,9 @@ class SourceMatch {
 
   /// May its artist and title correct the DJ's?
   final bool trusted;
+
+  /// The genre is the artist's usual one, so it only fills an empty genre.
+  final bool artistGenre;
 
   bool get complete => genre != null && year != null;
 
@@ -77,6 +81,7 @@ class SourceMatch {
     'album': ?album,
     'artwork_url': ?artworkUrl,
     if (!trusted) 'trusted': false,
+    if (artistGenre) 'artist_genre': true,
   };
 
   static SourceMatch? fromJson(Object? j) {
@@ -94,6 +99,7 @@ class SourceMatch {
       album: j['album'] as String?,
       artworkUrl: j['artwork_url'] as String?,
       trusted: j['trusted'] != false,
+      artistGenre: j['artist_genre'] == true,
     );
   }
 }
@@ -107,8 +113,10 @@ class RaceResult {
     this.from = const {},
     this.confidence = 0,
     this.artworkUrl,
+    this.fillOnly = const {},
     this.asked = 0,
     this.failed = 0,
+    this.retryLater = false,
   });
   final String? winner;
 
@@ -121,11 +129,18 @@ class RaceResult {
   final double confidence;
   final String? artworkUrl;
 
+  /// Fields that may fill an empty tag but not replace one.
+  final Set<String> fillOnly;
+
+  /// Google could not be asked (quota, offline) about a tag still missing:
+  /// the track must be looked up again on the next run.
+  final bool retryLater;
+
   /// Sources asked, and how many of them could not answer (offline, over
   /// quota). When all failed the track has not really been looked up.
   final int asked, failed;
 
-  bool get lookedUp => asked > failed;
+  bool get lookedUp => asked > failed && !retryLater;
 }
 
 /// How one source did.
@@ -311,11 +326,15 @@ class TagRace {
   bool get isEmpty => sources.isEmpty;
 
   /// Races [artist] – [title]. With [wantAlbum], YouTube Music is waited
-  /// for even when another source won, because only it names the album.
+  /// (or Google) is waited for even when another source won, for the album.
+  ///
+  /// Whatever is still missing after the race is forced: Google searches
+  /// again, more thoroughly, with the [fileName] to go by too.
   Future<RaceResult> lookup(
     String artist,
     String title, {
     bool wantAlbum = false,
+    String fileName = '',
   }) async {
     if (title.trim().isEmpty || sources.isEmpty) return const RaceResult();
     final arrived = <SourceMatch>[];
@@ -328,7 +347,7 @@ class TagRace {
       if (done.isCompleted) return;
       final albumPending =
           wantAlbum &&
-          open.contains(ytMusicSource.id) &&
+          (open.contains(ytMusicSource.id) || open.contains(googleSource.id)) &&
           !arrived.any((m) => m.album != null);
       if (open.isEmpty || (winner != null && !albumPending)) done.complete();
     }
@@ -354,16 +373,34 @@ class TagRace {
     // the cache
     for (final s in sources) {
       if (!open.contains(s.id)) continue;
-      final keep = wantAlbum && s.id == ytMusicSource.id;
-      if (!keep && tickets[s.id]!.drop()) stats[s.id]!.asked--;
+      if (tickets[s.id]!.drop()) stats[s.id]!.asked--;
+    }
+    bool missing(Object? Function(SourceMatch) f) =>
+        !arrived.any((m) => f(m) != null);
+    var retryLater = false;
+    if (sources.contains(googleSource) &&
+        (missing((m) => m.genre) ||
+            missing((m) => m.year) ||
+            (wantAlbum && missing((m) => m.album)))) {
+      final (ok, m) = await _ask(
+        googleSource,
+        _Ticket(),
+        artist,
+        title,
+        fileName: fileName,
+      );
+      retryLater = !ok;
+      if (m != null) arrived.add(m);
     }
     final w =
         winner ??
         arrived.where((m) => m.genre != null || m.year != null).firstOrNull ??
         arrived.firstOrNull;
-    if (w == null) return RaceResult(asked: asked, failed: failed);
+    if (w == null) {
+      return RaceResult(asked: asked, failed: failed, retryLater: retryLater);
+    }
     stats[w.source]!.won++;
-    return _merge(w, arrived, artist, title, asked, failed);
+    return _merge(w, arrived, artist, title, asked, failed, retryLater);
   }
 
   static RaceResult _merge(
@@ -373,6 +410,7 @@ class TagRace {
     String title,
     int asked,
     int failed,
+    bool retryLater,
   ) {
     final order = [w, ...arrived.where((m) => !identical(m, w))];
     final values = <String, String>{}, from = <String, String>{};
@@ -387,7 +425,12 @@ class TagRace {
       }
     }
 
-    take('genre', (m) => m.genre);
+    take('genre', (m) => m.artistGenre ? null : m.genre);
+    final fillOnly = <String>{};
+    if (!values.containsKey('genre')) {
+      take('genre', (m) => m.genre);
+      if (values.containsKey('genre')) fillOnly.add('genre');
+    }
     take('year', (m) => m.year?.toString());
     take('album', (m) => m.album);
     take(
@@ -404,8 +447,10 @@ class TagRace {
       from: from,
       confidence: w.confidence,
       artworkUrl: order.map((m) => m.artworkUrl).nonNulls.firstOrNull,
+      fillOnly: fillOnly,
       asked: asked,
       failed: failed,
+      retryLater: retryLater,
     );
   }
 
@@ -414,10 +459,12 @@ class TagRace {
     TagSource s,
     _Ticket ticket,
     String artist,
-    String title,
-  ) async {
+    String title, {
+    String? fileName,
+  }) async {
+    final cached = fileName == null ? s.id : '${s.id}_deep';
     final st = stats[s.id]!;
-    if (cache?.get(s.id, artist, title) case (true, final m)) {
+    if (cache?.get(cached, artist, title) case (true, final m)) {
       st.cached++;
       return (true, m);
     }
@@ -427,18 +474,20 @@ class TagRace {
       final r = await _lanes[s.id]!.run(ticket, () async {
         if (stopped.containsKey(s.id) || _closed) return (false, null);
         // another copy of the song may have been answered while waiting
-        if (cache?.get(s.id, artist, title) case (true, final m)) {
+        if (cache?.get(cached, artist, title) case (true, final m)) {
           return (true, m);
         }
         final sw = Stopwatch()..start();
-        final m = await _find(s, artist, title);
+        final m = fileName == null
+            ? await _find(s, artist, title)
+            : await _force(artist, title, fileName);
         _failures[s.id] = 0;
         if (!_closed) {
           st
             ..answered += 1
             ..matched += m == null ? 0 : 1
             ..milliseconds += sw.elapsedMilliseconds;
-          cache?.put(s.id, artist, title, m);
+          cache?.put(cached, artist, title, m);
         }
         return (true, m);
       });
@@ -515,8 +564,49 @@ class TagRace {
           artist: r.artist,
           genre: r.genre,
           year: r.year,
+          album: r.album,
         ),
     ];
+  }
+
+  /// The thorough Google search. Its answer must still be this song: close
+  /// to the tags, or with its artist and title both in the file name.
+  Future<SourceMatch?> _force(
+    String artist,
+    String title,
+    String fileName,
+  ) async {
+    final by = searchArtist(artist);
+    final r = await online.googleTrack(
+      _secret(googleSource.key!) ?? '',
+      by,
+      title,
+      fileName: fileName,
+    );
+    if (r == null) return null;
+    final (bare, _) = splitTitle(title);
+    var (_, sure) = bestMatch(
+      [SourceRecord(title: r.title, artist: r.artist)],
+      by,
+      bare.isEmpty ? title : bare,
+    );
+    if (sure == 0) {
+      final name = _sameKey(fileName);
+      final a = _sameKey(r.artist), t = _sameKey(r.title);
+      if (a.length < 2 || t.length < 2) return null;
+      if (!name.contains(a) || !name.contains(t)) return null;
+      sure = matchAt;
+    }
+    return SourceMatch(
+      source: googleSource.id,
+      title: r.title,
+      artist: r.artist,
+      confidence: sure,
+      genre: canonicalGenre(r.genre),
+      year: r.year,
+      album: isCompilation(r.album) ? null : r.album,
+      artistGenre: r.artistGenre,
+    );
   }
 
   Future<List<SourceRecord>> _songs(String artist, String title) async => [
