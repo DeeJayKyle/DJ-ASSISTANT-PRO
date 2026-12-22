@@ -36,6 +36,7 @@ import '../services/cloud/cover_art.dart';
 import '../services/cloud/transcode_check.dart';
 import '../services/cloud/gemini_cloud_service.dart';
 import '../services/cloud/playlists.dart';
+import '../services/files/file_tools.dart';
 
 /// Builds the online implementation inside a job's isolate (top-level, so it
 /// can be sent there).
@@ -289,6 +290,7 @@ class AppSession {
   Map<String, Object?>? startFileSync() {
     if (!fileSyncOn(cat) ||
         jobs.running('file_sync') ||
+        jobs.running('files') ||
         jobs.running('online')) {
       return null;
     }
@@ -297,6 +299,92 @@ class AppSession {
       'file_sync',
       fileSyncJob(dbPath, dataDir, seratoDirs: seratoDirs),
     );
+  }
+
+  // ------------------------------------------------------------- file tools
+
+  /// True while something else reads or writes music files, so the file
+  /// tools have to wait (they never move a file under another job).
+  bool get filesBusy =>
+      scan.isRunning ||
+      const [
+        'files',
+        'online',
+        'file_sync',
+        'cover_art',
+        'transcode_check',
+      ].any(jobs.running);
+
+  Future<T> _files<T>(JobBody body) async {
+    if (filesBusy) {
+      throw FileOpException(
+        'Another task is using your music files. Try again when it has finished, or stop it.',
+      );
+    }
+    final st = await jobs.start('files', body);
+    if (st.state == 'failed') {
+      throw FileOpException(st.message ?? 'It did not work.');
+    }
+    return st.result as T;
+  }
+
+  /// Works out what a file tool would do. Nothing is changed.
+  Future<FilePlan> planFiles(PlanRequest request) {
+    final store = secrets is MemorySecrets ? secrets : null;
+    return _files(
+      planJob(
+        dbPath,
+        request,
+        makeSecrets: () => store ?? platformSecrets(),
+        makeGemini: geminiFactory,
+      ),
+    );
+  }
+
+  /// Carries out the ticked steps of [plan]. New files are scanned and,
+  /// with auto-analyse on, tagged.
+  Future<FileToolResult> runFiles(FilePlan plan) async {
+    final r = await _files<FileToolResult>(
+      fileToolJob(dbPath, dataDir, plan, seratoDirs: seratoDirs),
+    );
+    if (plan.tool == FileTool.import || plan.tool == FileTool.convert) {
+      await _rescan({for (final s in plan.chosen) s.base});
+    }
+    if (plan.tool == FileTool.import && autoPrepEnabled(cat)) runAnalyse();
+    return r;
+  }
+
+  /// Undoes a run of a file tool. Returns what to tell the DJ.
+  Future<String> undoFiles(int batch) async {
+    final tool = FileOps(cat)
+        .batches()
+        .where((b) => b.id == batch)
+        .firstOrNull
+        ?.tool;
+    await _files<Object?>(
+      undoFilesJob(dbPath, dataDir, batch, seratoDirs: seratoDirs),
+    );
+    final said = jobs.status('files').message ?? 'Undone.';
+    if (tool == FileTool.convert.id) await _rescan(null);
+    return said;
+  }
+
+  /// Deletes the trashed files of [batch] (or all) for good.
+  Future<String> emptyTrash([int? batch]) async {
+    await _files<Object?>(emptyTrashJob(dbPath, batch));
+    return jobs.status('files').message ?? 'The trash is empty.';
+  }
+
+  /// Scans the library folders holding [bases] (all of them when null).
+  Future<void> _rescan(Set<String>? bases) async {
+    final ids = [
+      for (final r in roots.list())
+        if (bases == null ||
+            bases.any((b) => keyIsWithin(pathKey(b), pathKey(r.path))))
+          r.id,
+    ];
+    if (ids.isEmpty || scan.isRunning) return;
+    await scan.start(rootIds: ids);
   }
 
   bool _closed = false;

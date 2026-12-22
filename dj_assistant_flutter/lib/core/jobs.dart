@@ -160,6 +160,7 @@ class JobsController {
     JobBody body, {
     bool paused = false,
   }) async {
+    if (_changes.isClosed) throw StateError('DJ Assistant is closing');
     if (running(kind)) throw JobBusyException(kind);
     final st = JobState(kind)
       ..state = paused ? 'paused' : 'running'

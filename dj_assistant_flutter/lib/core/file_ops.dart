@@ -395,6 +395,10 @@ class FileOps {
         switch (op) {
           case 'copy' || 'create':
             if (File(to).existsSync()) {
+              // never put the last copy of a song in the trash
+              if (!File(from).existsSync()) {
+                _no('the original is gone, so this copy stays');
+              }
               removals ??= begin('undo', 'Undone: ${b.title}');
               final t = cat.db.select(
                 "SELECT id FROM tracks WHERE path_key=? AND presence='present'",
