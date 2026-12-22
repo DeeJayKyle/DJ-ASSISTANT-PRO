@@ -4,7 +4,7 @@ import 'package:dj_assistant/app/session.dart';
 import 'package:dj_assistant/core/scanner.dart';
 import 'package:dj_assistant/online/http_online.dart';
 import 'package:dj_assistant/online/online.dart';
-import 'package:dj_assistant/services/cloud/online_metadata_service.dart';
+import 'package:dj_assistant/services/cloud/tag_race.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -54,29 +54,21 @@ void main() {
   });
 
   test('lookups send nothing until a service is turned on', () async {
-    final lib = OnlineMetadataService.forCatalogue(
-      app.cat,
-      online,
-      app.secrets,
-    );
-    expect(lib.isEmpty, isTrue);
-    final r = await lib.lookup('Daft Punk', 'Aerodynamic');
-    expect(r.candidates, isEmpty);
+    final race = TagRace.forCatalogue(app.cat, online, app.secrets);
+    expect(race.isEmpty, isTrue);
+    final r = await race.lookup('Daft Punk', 'Aerodynamic');
+    expect(r.winner, isNull);
     await pumpEventQueue();
     expect(sent, isEmpty);
     expect(app.gemini, isNull, reason: 'Gemini is off until switched on');
   });
 
   test('turning a service on is what allows its requests', () async {
-    app.settings.setService('musicbrainz', true);
-    final lib = OnlineMetadataService.forCatalogue(
-      app.cat,
-      online,
-      app.secrets,
-    );
-    await lib.lookup('Daft Punk', 'Aerodynamic');
+    app.settings.setService('ytmusic', true);
+    final race = TagRace.forCatalogue(app.cat, online, app.secrets);
+    await race.lookup('Daft Punk', 'Aerodynamic');
     expect(sent, isNotEmpty);
-    expect(sent.every((u) => u.host == 'musicbrainz.org'), isTrue);
+    expect(sent.every((u) => u.host == 'music.youtube.com'), isTrue);
   });
 
   test('Gemini needs both its switch and a key', () {

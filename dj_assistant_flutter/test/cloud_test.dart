@@ -14,7 +14,8 @@ import 'package:dj_assistant/services/cloud/audio_snippet_service.dart';
 import 'package:dj_assistant/services/cloud/cloud_crew.dart';
 import 'package:dj_assistant/services/cloud/discovery.dart';
 import 'package:dj_assistant/services/cloud/gemini_cloud_service.dart';
-import 'package:dj_assistant/services/cloud/online_metadata_service.dart';
+import 'package:dj_assistant/online/youtube_music.dart';
+import 'package:dj_assistant/services/cloud/tag_race.dart';
 import 'package:dj_assistant/ui/assistant_panel.dart'
     show rulesFromAction, trimHistory;
 import 'package:dj_assistant/core/rules.dart';
@@ -34,13 +35,7 @@ class FakeGemini implements GeminiCloud {
     int startSec = 30,
   }) async => CloudAnalysis(
     model: 'fake-flash',
-    bpm: 122,
-    halfOrDoubleBpm: 61,
-    camelotKey: '8A',
-    musicalKey: 'Am',
     energy: 7,
-    primaryGenre: 'House',
-    subgenre: 'Amapiano',
     moodTags: const ['warm'],
     introEndSec: 16,
     outroStartSec: 180,
@@ -48,18 +43,8 @@ class FakeGemini implements GeminiCloud {
   );
 
   @override
-  Future<List<ReconcileVerdict>> reconcileMetadataBatch(
-    List<TrackReconcileInput> batch,
-  ) async => [
-    for (final t in batch)
-      ReconcileVerdict(
-        trackId: t.trackId,
-        genre: 'Amapiano',
-        label: 'Harbour Records',
-        year: 2014,
-        confidence: 92,
-        evidence: 'Deezer and MusicBrainz agree.',
-      ),
+  Future<List<FixedName?>> fixNames(List<String> names) async => [
+    for (final n in names) FixedName('', n, ''),
   ];
 
   @override
@@ -101,26 +86,24 @@ class FakeSnippets implements SnippetSource {
   }
 }
 
-/// Deezer that knows every song, a little slowly, and counts its calls in
-/// the job's isolate (reported through the crew's own report).
-class SlowDeezer extends Online {
+/// YouTube Music that knows every song, a little slowly.
+class SlowSongs extends Online {
   @override
-  Future<List<CatalogMatch>> deezerLookup(String artist, String title) async {
+  Future<List<YtItem>> ytmusicSongs(String query) async {
     await Future<void>.delayed(const Duration(milliseconds: 20));
     return [
-      CatalogMatch(
-        source: 'Deezer',
-        title: title,
-        artist: artist,
-        album: 'Coastline',
-        releaseDate: '2014-03-04',
-        label: 'Harbour Records',
-      ),
+      if (query.contains('Sunrise Groove'))
+        const YtItem(
+          title: 'Sunrise Groove',
+          artists: ['Lagos Lights'],
+          album: 'Coastline',
+          year: 2014,
+        ),
     ];
   }
 }
 
-Online slowDeezer() => SlowDeezer();
+Online slowSongs() => SlowSongs();
 
 GeminiCloud fakeGemini(String key) => FakeGemini();
 SnippetSource fakeSnippets() => FakeSnippets();
@@ -193,49 +176,26 @@ void main() {
       expect(rows.last['audio_sha256'], sha, reason: 'same audio, same hash');
 
       cat.setSetting('cloud_apply_mode', 'fill');
-      CloudCache(cat).put(
-        sha,
-        const CloudAnalysis(
-          model: 'gemini-3.8-flash',
-          bpm: 121.5,
-          camelotKey: '8A',
-          energy: 6,
-          primaryGenre: 'House',
-          subgenre: 'Afro House',
-        ),
-      );
+      CloudCache(cat)
+          .put(sha, const CloudAnalysis(model: 'gemini-3.8-flash', energy: 6));
       // a rescan of unchanged files still hydrates (hash-first, no API call)
       await runScan(cat);
       for (final r in rows) {
         final a = cat.db.select(
-          'SELECT method, bpm, energy FROM analysis WHERE track_id=?',
+          'SELECT method, energy FROM analysis WHERE track_id=?',
           [r['id']],
         ).first;
-        expect(
-          (a['method'], a['bpm'], a['energy']),
-          ('gemini-3.8-flash', 121.5, 6),
-        );
+        expect((a['method'], a['energy']), ('gemini-3.8-flash', 6));
       }
-      // Fill empty fields: no genre on the copy, so it is filled at once
-      final copy = cat.db
-          .select(
-            "SELECT id FROM tracks WHERE file_name='Sunrise Groove (copy).mp3'",
-          )
-          .first['id'];
+      // Gemini never suggests a BPM, a key or a genre
       expect(
-        cat.db.select(
-          "SELECT status FROM suggestions WHERE track_id=? AND field='bpm' AND source='Gemini audio'",
-          [copy],
-        ),
-        isNotEmpty,
+        cat.db.select("SELECT 1 FROM suggestions WHERE source='Gemini audio'"),
+        isEmpty,
       );
     });
 
     test('model JSON is checked before it is trusted', () {
       final a = CloudAnalysis.fromModelJson({
-        'bpm': 999,
-        'camelot_key': '',
-        'musical_key': 'A minor',
         'energy': 14,
         'mood_tags': ['dark', 3],
         'suggested_cues': [
@@ -243,8 +203,6 @@ void main() {
           {'sec': -1, 'label': 'bad'},
         ],
       }, 'm');
-      expect(a.bpm, isNull);
-      expect(a.camelotKey, '8A');
       expect(a.energy, 10);
       expect(a.moodTags, ['dark']);
       expect(a.cues.single.label, 'Drop');
@@ -386,13 +344,7 @@ void main() {
           return http.Response(
             jsonEncode(
               answer({
-                'bpm': 124,
-                'half_or_double_bpm': 62,
-                'camelot_key': '5A',
-                'musical_key': 'Cm',
                 'energy': 8,
-                'primary_genre': 'House',
-                'subgenre': 'Tech House',
                 'mood_tags': ['driving'],
                 'intro_end_sec': 30,
                 'outro_start_sec': 300,
@@ -421,35 +373,29 @@ void main() {
       expect(parts[0]['inlineData']['data'], base64Encode([1, 2, 3]));
       final gc = body['generationConfig'] as Map;
       expect(gc['responseMimeType'], 'application/json');
-      expect((gc['responseJsonSchema'] as Map)['required'], contains('bpm'));
-      expect(
-        (a.bpm, a.camelotKey, a.energy, a.subgenre),
-        (124.0, '5A', 8, 'Tech House'),
-      );
+      final asked = ((gc['responseJsonSchema'] as Map)['properties'] as Map);
+      expect(asked.keys, isNot(contains('bpm')));
+      expect(asked.keys, isNot(contains('camelot_key')));
+      expect(a.energy, 8);
+      expect(a.moodTags, ['driving']);
       expect(a.model, geminiFlashModel);
     });
 
-    test('the Judge maps verdicts back to tracks', () async {
+    test('file names are read in batches and mapped back', () async {
       final g = GeminiCloudService(
         'k',
         client: MockClient(
           (r) async => http.Response(
             jsonEncode(
               answer({
-                'verdicts': [
+                'names': [
                   {
                     'index': 1,
-                    'title': 'Sunrise Groove',
                     'artist': 'Lagos Lights',
-                    'version': 'Extended Mix',
-                    'album': '',
-                    'genre': 'Afro House',
-                    'year': 2014,
-                    'label': '',
-                    'confidence': 88,
-                    'evidence': 'Deezer and MusicBrainz agree.',
+                    'title': 'Sunrise Groove',
+                    'mix': 'Extended Mix',
                   },
-                  {'index': 9},
+                  {'index': 9, 'artist': 'x', 'title': 'y', 'mix': ''},
                 ],
               }),
             ),
@@ -457,14 +403,12 @@ void main() {
           ),
         ),
       );
-      final v = await g.reconcileMetadataBatch(const [
-        TrackReconcileInput(trackId: 10, fileName: 'a.mp3', folder: 'x'),
-        TrackReconcileInput(trackId: 11, fileName: 'b.mp3', folder: 'x'),
-      ]);
-      expect(v.single.trackId, 11);
-      expect(v.single.fields['version_label'], 'Extended Mix');
-      expect(v.single.fields['year'], '2014');
-      expect(v.single.confidence, 88);
+      final v = await g.fixNames(['a', '01_lagos_lights-sunrise_groove']);
+      expect(v.first, isNull);
+      expect(
+        (v.last!.artist, v.last!.title, v.last!.mix),
+        ('Lagos Lights', 'Sunrise Groove', 'Extended Mix'),
+      );
     });
 
     test(
@@ -509,12 +453,10 @@ void main() {
         client: MockClient((r) async {
           n++;
           if (n < 3) return http.Response('{"error":{"message":"quota"}}', 429);
-          return http.Response(jsonEncode(answer({'verdicts': []})), 200);
+          return http.Response(jsonEncode(answer({'names': []})), 200);
         }),
       );
-      await g.reconcileMetadataBatch(const [
-        TrackReconcileInput(trackId: 1, fileName: 'a', folder: 'b'),
-      ]);
+      await g.fixNames(['a']);
       expect(n, 3);
       final bad = GeminiCloudService(
         'k',
@@ -644,7 +586,7 @@ void main() {
     });
   });
 
-  test('the crew: Scout, Librarian, Gemini Brain and Clerk', () async {
+  test('the crew: Scout, Gemini Brain and Clerk', () async {
     final music = copyLibrary();
     final app = AppSession(
       dbPath: p.join(music.parent.path, 'catalogue.sqlite3'),
@@ -673,8 +615,7 @@ void main() {
     expect(report['analysed'] as int, lessThan(tracks));
     expect(app.cloudCache.size, report['analysed']);
     expect(app.embeddings.count, greaterThan(0));
-    // Review first: findings wait under Changes, nothing applied
-    expect(report['applied'], 0);
+    expect(report['applied'] ?? 0, 0);
     final id =
         app.cat.db
                 .select(
@@ -682,11 +623,6 @@ void main() {
                 )
                 .first['id']
             as int;
-    final pending = app.suggestions
-        .list(status: 'pending', trackId: id)
-        .map((s) => (s.field, s.source))
-        .toSet();
-    expect(pending, contains(('record_label', 'Gemini Judge')));
     expect(app.analysis.get(id)!['energy'], 7);
     // a second run finds everything cached and checked
     final again = await runCrew(app.jobs, app.dbPath, app.dataDir, app.secrets);
@@ -697,23 +633,16 @@ void main() {
       TracklistLine('Lagos Lights', 'Sunrise Groove'),
     ]);
     expect(m.single.trackId, isNotNull);
-    expect(
-      OnlineMetadataService.forCatalogue(
-        app.cat,
-        NoOnline(),
-        app.secrets,
-      ).isEmpty,
-      isTrue,
-    );
+    expect(TagRace.activeSources(app.cat, app.secrets), isEmpty);
   });
 
-  test('the crew pipeline: Librarian, Gemini and the Judge together', () async {
+  test('the crew pipeline: the tag race works without Gemini', () async {
     final music = copyLibrary();
     final app = AppSession(
       dbPath: p.join(music.parent.path, 'catalogue.sqlite3'),
       online: NoOnline(),
       secrets: MemorySecrets(),
-      onlineFactory: slowDeezer,
+      onlineFactory: slowSongs,
       geminiFactory: fakeGemini,
       snippetFactory: fakeSnippets,
     );
@@ -724,22 +653,28 @@ void main() {
     app.roots.add(music.path);
     await runScan(app.cat);
     app.settings
-      ..setSecret('gemini', 'AIzaTest')
-      ..setService('gemini', true)
-      ..setService('deezer', true)
-      ..set('cloud_apply_mode', 'review');
+      ..setService('ytmusic', true)
+      ..set('cloud_apply_mode', 'review')
+      ..set('sync_to_files', false);
+    app.cat.setSetting(wholeLibraryOk, '1');
     final st = await runCrew(
       app.jobs,
       app.dbPath,
       app.dataDir,
       app.secrets,
-      makeOnline: slowDeezer,
+      makeOnline: slowSongs,
     );
     expect(st.state, 'completed', reason: '${st.message}');
     final report = lastAnalyseReport(app.cat)!;
-    expect(report['judged'] as int, greaterThan(0));
-    expect('${report['summary']}', contains('service(s) found candidates'));
-    // the Librarian's answers are kept for the next run
+    expect(report['tagged'] as int, greaterThan(0));
+    expect('${report['summary']}', contains('the tag sources found'));
+    expect((report['sources'] as Map)['ytmusic'], isNotNull);
+    final waiting = app.cat.db.select(
+      "SELECT field, source FROM suggestions WHERE status='pending'",
+    );
+    expect(waiting.map((r) => r['field']), contains('year'));
+    expect(waiting.map((r) => r['source']), contains('YouTube Music'));
+    // the answers are kept for the next run
     final kept =
         app.cat.db
                 .select('SELECT COUNT(*) AS n FROM metadata_lookup_cache')
@@ -751,9 +686,9 @@ void main() {
       app.dbPath,
       app.dataDir,
       app.secrets,
-      makeOnline: slowDeezer,
+      makeOnline: slowSongs,
     );
     expect(again.state, 'completed');
-    expect(lastAnalyseReport(app.cat)!['analysed'] ?? 0, 0);
+    expect(lastAnalyseReport(app.cat)!['raced'], 0);
   });
 }

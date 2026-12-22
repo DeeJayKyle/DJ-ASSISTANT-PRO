@@ -3,7 +3,6 @@ import '../../core/crates.dart';
 import '../../core/embeddings.dart';
 import '../../core/text.dart';
 import 'gemini_cloud_service.dart';
-import 'online_metadata_service.dart';
 
 /// One line of an external tracklist (Spotify, YouTube, CSV or pasted).
 class TracklistLine {
@@ -207,13 +206,11 @@ List<(int, double)> tracksThatFit(
   int limit = 25,
 }) => EmbeddingStore(cat).fitsCrate(crateMemberIds(cat, crateId), limit: limit);
 
-/// A Discovery search from a seed track: sound-alikes in the library (by
-/// vector) and Last.fm's similar tracks, marked when the DJ already has
-/// them.
+/// A Discovery search from a seed track: sound-alikes in the library, by
+/// vector.
 Future<List<(String, String, int?, double, String)>> similarTo(
   Catalogue cat,
   int seedId, {
-  OnlineMetadataService? lastfm,
   int limit = 25,
 }) async {
   final out = <(String, String, int?, double, String)>[];
@@ -223,16 +220,6 @@ Future<List<(String, String, int?, double, String)>> similarTo(
       '${cat.db.select('SELECT COALESCE(u.$col, t.$col) AS v FROM tracks t LEFT JOIN track_user u ON u.track_id=t.id WHERE t.id=?', [id]).firstOrNull?['v'] ?? ''}';
   for (final (id, sim) in ranked) {
     out.add((at(id, 'artist'), at(id, 'title'), id, sim, 'Sounds alike'));
-  }
-  if (lastfm != null) {
-    final a = at(seedId, 'artist'), t = at(seedId, 'title');
-    for (final (sa, st, match) in await lastfm.similar(a, t)) {
-      final have = localCandidates(
-        cat,
-        TracklistLine(sa, st),
-      ).where((c) => c.$3).firstOrNull?.$1;
-      out.add((sa, st, have, match, 'Last.fm'));
-    }
   }
   return out;
 }

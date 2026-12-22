@@ -34,7 +34,7 @@ const suggestionColumns = {
 
 /// Records (or refreshes) a pending suggestion. Nothing is written to files; the
 /// DJ accepts suggestions into the catalogue. Ignored when the value is empty or
-/// already the current one.
+/// already the current one (capitals and accents aside, unless [exact]).
 void insertSuggestion(
   Catalogue cat,
   int trackId,
@@ -43,10 +43,16 @@ void insertSuggestion(
   String value,
   String source,
   String evidence,
-  double confidence,
-) {
+  double confidence, {
+  bool exact = false,
+}) {
   if (!suggestionFields.contains(field) || value.trim().isEmpty) return;
-  if (current != null && fold(current.trim()) == fold(value.trim())) return;
+  if (current != null &&
+      (exact
+          ? current.trim() == value.trim()
+          : fold(current.trim()) == fold(value.trim()))) {
+    return;
+  }
   cat.db.execute(
     'INSERT INTO suggestions (track_id, field, current_value, suggested_value, source, evidence, confidence, status, created_at) '
     "VALUES (?,?,?,?,?,?,?,'pending',?) "

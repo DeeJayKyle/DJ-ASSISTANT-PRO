@@ -8,28 +8,17 @@ import 'package:http/io_client.dart';
 
 import '../../core/cloud_cache.dart';
 import '../../core/embeddings.dart';
+import '../../online/gemini_api.dart';
 import '../../online/http_online.dart' show userAgent;
-import 'online_metadata_service.dart';
 
-/// The model for audio analysis, the metadata Judge, Discovery and the
-/// Assistant. Checked against ai.google.dev/gemini-api/docs/models
-/// (stable, audio input, structured output and function calling).
-const geminiFlashModel = 'gemini-3.8-flash';
-
-/// The multimodal embedding model (audio + text → one vector).
-const geminiEmbeddingModel = 'gemini-embedding-2';
-
-/// The Gemini API's REST host. (`googleapis.com` itself serves nothing:
-/// the Generative Language API lives on this subdomain.)
-const geminiApiBase = 'https://generativelanguage.googleapis.com/v1beta';
+export '../../online/gemini_api.dart';
 
 /// Vector size asked of gemini-embedding-2 (128–3072; 768 is one of the
 /// recommended sizes and keeps a big library's vectors in memory).
 const embeddingDimensions = 768;
 
-/// Tracks per Judge request: about 150 output tokens each, so 60 stay far
-/// below the answer limit while halving the requests of 30.
-const reconcileBatchSize = 60;
+/// File names per naming request.
+const nameBatchSize = 40;
 
 class GeminiException implements Exception {
   GeminiException(this.message, {this.retryable = false, this.status});
@@ -40,75 +29,10 @@ class GeminiException implements Exception {
   String toString() => message;
 }
 
-/// One track as the Judge sees it.
-class TrackReconcileInput {
-  const TrackReconcileInput({
-    required this.trackId,
-    required this.fileName,
-    required this.folder,
-    this.tags = const {},
-    this.audio,
-    this.candidates = const [],
-  });
-
-  final int trackId;
-  final String fileName, folder;
-
-  /// The file's current tags (title, artist, album, genre, year, label…).
-  final Map<String, Object?> tags;
-  final CloudAnalysis? audio;
-  final List<MetadataCandidate> candidates;
-
-  Map<String, Object?> toJson(int index) => {
-    'index': index,
-    'file_name': fileName,
-    'parent_folder': folder,
-    'current_tags': {
-      for (final e in tags.entries)
-        if (e.value != null && '${e.value}'.trim().isNotEmpty) e.key: e.value,
-    },
-    if (audio != null)
-      'audio_analysis': {
-        'bpm': ?audio!.bpm,
-        'camelot_key': ?audio!.camelotKey,
-        'energy': ?audio!.energy,
-        'primary_genre': ?audio!.primaryGenre,
-        'subgenre': ?audio!.subgenre,
-        if (audio!.moodTags.isNotEmpty) 'mood_tags': audio!.moodTags,
-      },
-    'online_candidates': [for (final c in candidates) c.toJson()],
-  };
-}
-
-/// The Judge's verdict on one track. Empty strings and 0 mean "no answer".
-class ReconcileVerdict {
-  const ReconcileVerdict({
-    required this.trackId,
-    this.title = '',
-    this.artist = '',
-    this.version = '',
-    this.album = '',
-    this.genre = '',
-    this.year = 0,
-    this.label = '',
-    this.confidence = 0,
-    this.evidence = '',
-  });
-
-  final int trackId;
-  final String title, artist, version, album, genre, label, evidence;
-  final int year, confidence;
-
-  /// As suggestion fields (see core/suggestions.dart), empty ones left out.
-  Map<String, String?> get fields => {
-    'title': title,
-    'artist': artist,
-    'version_label': version,
-    'album': album,
-    'genre': genre,
-    'year': year >= 1900 && year <= 2100 ? '$year' : null,
-    'record_label': label,
-  };
+/// A file name read by Gemini.
+class FixedName {
+  const FixedName(this.artist, this.title, this.mix);
+  final String artist, title, mix;
 }
 
 /// An Action Card the Assistant proposes. Nothing runs until the DJ presses
@@ -140,18 +64,17 @@ class MatchQuestion {
 
 /// Everything the app asks Gemini. Fakeable for tests.
 abstract interface class GeminiCloud {
-  /// Method A: BPM, key, energy, genre, mood, intro/outro and cues heard in
-  /// a 25-second Ogg Opus snippet.
+  /// Method A: energy, mood, intro/outro and cues heard in a 25-second Ogg
+  /// Opus snippet. (BPM and key come from Serato; genre from the race.)
   Future<CloudAnalysis> analyzeAudioSnippet(
     Uint8List opusBytes,
     String filenameHint, {
     int startSec,
   });
 
-  /// Method B: the Detective + Judge over 25–40 tracks at once.
-  Future<List<ReconcileVerdict>> reconcileMetadataBatch(
-    List<TrackReconcileInput> batch,
-  );
+  /// Method B: artist, title and mix read out of messy file names (no
+  /// extension). One answer per name, null where there is none.
+  Future<List<FixedName?>> fixNames(List<String> names);
 
   /// Method C: one normalised vector for the audio and its metadata.
   Future<Float32List> generateTrackEmbedding(
@@ -241,7 +164,7 @@ final _assistantTools = [
         'name': 'run_discovery_search',
         'description':
             'Propose a Discovery search: tracks similar to a seed track or '
-            'matching a description, from the DJ\'s library and Last.fm.',
+            'matching a description, from the DJ\'s library.',
         'parametersJsonSchema': {
           'type': 'object',
           'properties': {
@@ -254,8 +177,8 @@ final _assistantTools = [
       {
         'name': 'queue_cloud_analysis',
         'description':
-            'Propose running the Cloud Analysis crew (Scout, Librarian, '
-            'Gemini Brain, Clerk). Findings go to Suggestions for review.',
+            'Propose running the Cloud Analysis crew (Scout, Tag race, '
+            'Gemini Brain, Clerk). Every change is listed under Changes.',
         'parametersJsonSchema': {
           'type': 'object',
           'properties': {
@@ -274,16 +197,7 @@ final _assistantTools = [
 const _analysisSchema = {
   'type': 'object',
   'properties': {
-    'bpm': {'type': 'number', 'description': 'Tempo as a DJ would count it.'},
-    'half_or_double_bpm': {
-      'type': 'number',
-      'description': 'The other plausible reading (half or double time).',
-    },
-    'camelot_key': {'type': 'string', 'description': 'e.g. 8A, 11B'},
-    'musical_key': {'type': 'string', 'description': 'e.g. Am, F#'},
     'energy': {'type': 'integer', 'minimum': 1, 'maximum': 10},
-    'primary_genre': {'type': 'string'},
-    'subgenre': {'type': 'string'},
     'mood_tags': {
       'type': 'array',
       'items': {'type': 'string'},
@@ -309,13 +223,7 @@ const _analysisSchema = {
     },
   },
   'required': [
-    'bpm',
-    'half_or_double_bpm',
-    'camelot_key',
-    'musical_key',
     'energy',
-    'primary_genre',
-    'subgenre',
     'mood_tags',
     'intro_end_sec',
     'outro_start_sec',
@@ -323,41 +231,24 @@ const _analysisSchema = {
   ],
 };
 
-const _verdictSchema = {
+const _namesSchema = {
   'type': 'object',
   'properties': {
-    'verdicts': {
+    'names': {
       'type': 'array',
       'items': {
         'type': 'object',
         'properties': {
           'index': {'type': 'integer'},
-          'title': {'type': 'string'},
           'artist': {'type': 'string'},
-          'version': {'type': 'string'},
-          'album': {'type': 'string'},
-          'genre': {'type': 'string'},
-          'year': {'type': 'integer'},
-          'label': {'type': 'string'},
-          'confidence': {'type': 'integer', 'minimum': 0, 'maximum': 100},
-          'evidence': {'type': 'string'},
+          'title': {'type': 'string'},
+          'mix': {'type': 'string'},
         },
-        'required': [
-          'index',
-          'title',
-          'artist',
-          'version',
-          'album',
-          'genre',
-          'year',
-          'label',
-          'confidence',
-          'evidence',
-        ],
+        'required': ['index', 'artist', 'title', 'mix'],
       },
     },
   },
-  'required': ['verdicts'],
+  'required': ['names'],
 };
 
 const _matchSchema = {
@@ -385,31 +276,28 @@ const _matchSchema = {
 const _analysisPrompt = '''
 You are an expert DJ and audio engineer. Listen to this 25-second mono
 snippet of a track and answer as structured JSON.
-- bpm: the tempo a DJ would set (decimals allowed); half_or_double_bpm: the
-  other plausible reading.
-- camelot_key and musical_key must agree (8A = A minor).
 - energy: 1 (ambient) to 10 (peak-time).
-- primary_genre (e.g. House) and subgenre (e.g. Afro House); a few mood_tags.
+- mood_tags: a few words such as "Dark", "Uplifting" or "Driving".
 - intro_end_sec, outro_start_sec and suggested_cues are estimates for the
   FULL track (the snippet starts {start} s in); suggested_cues are 2 to 6
   DJ cue points with short labels such as "Drop", "Vocal in", "Breakdown".
 The file name (a hint only, it may be wrong): {name}''';
 
-const _judgePrompt = '''
-You are the Detective and the Judge for a DJ's music library. For every
-track below you get its file name, parent folder, current tags, an audio
-analysis and candidates from online catalogues (MusicBrainz, Deezer,
-GetSongBPM, Last.fm). Work out the correct, standardised metadata:
-- title without the version; artist with featured artists as "A feat. B";
-- version such as "Original Mix", "Extended Mix", "Radio Edit", "Dub",
-  "Instrumental", "Remix" credits like "Kerri Chandler Remix" (empty if
-  none is evident);
-- album, genre (DJ-style: "Afro House", not "Electronic"), year (original
-  release; 0 if unknown) and label (empty if unknown).
-Prefer evidence that agrees across sources; never invent values: leave a
-field empty when nothing supports it. confidence is 0–100. evidence is one
-short sentence naming the sources that decided it. Return one verdict per
-input, with its index.''';
+/// Ported from CrateMate (MIT).
+const _namesPrompt = '''
+You are a music file name parser for a DJ library organiser. Extract artist,
+title and mix from each raw file name.
+Remove track numbers (01, A1, Track 03), web addresses, release hashes
+(-e55b3645, -zzzz), BPM and key (128, 6A 144), years in brackets, underscores
+and junk such as [FREE DOWNLOAD], (OUT NOW), [PREVIEW].
+- artist: proper title case; DJ, MC, VIP, UK and US stay capitals. Join
+  several artists with "&" ("x", "vs" become "&"); keep "feat.". Use an empty
+  string when the name does not say who it is.
+- title: proper title case, without the mix.
+- mix: "Extended Mix", "Radio Edit", "Skrillex Remix"...; empty when the name
+  has none.
+Use only what is in the file name. Never add, guess or correct anything from
+your own knowledge of music. Answer once per input, with its index.''';
 
 const _assistantSystem = '''
 You are the DJ Assistant inside a Windows app that manages a DJ's music
@@ -627,43 +515,29 @@ class GeminiCloudService implements GeminiCloud {
   }
 
   @override
-  Future<List<ReconcileVerdict>> reconcileMetadataBatch(
-    List<TrackReconcileInput> batch,
-  ) async {
-    if (batch.isEmpty) return const [];
+  Future<List<FixedName?>> fixNames(List<String> names) async {
+    if (names.isEmpty) return const [];
     final j = await _json(
       [
         {
           'text': jsonEncode({
-            'tracks': [for (final (i, t) in batch.indexed) t.toJson(i)],
+            'file_names': [
+              for (final (i, n) in names.indexed) {'index': i, 'name': n},
+            ],
           }),
         },
       ],
-      _verdictSchema,
-      system: _judgePrompt,
+      _namesSchema,
+      system: _namesPrompt,
     );
-    final out = <ReconcileVerdict>[];
-    for (final v in (j['verdicts'] as List? ?? const [])) {
+    final out = List<FixedName?>.filled(names.length, null);
+    for (final v in (j['names'] as List? ?? const [])) {
       if (v is! Map) continue;
       final i = v['index'];
-      if (i is! int || i < 0 || i >= batch.length) continue;
+      if (i is! int || i < 0 || i >= names.length) continue;
       String s(String k) => v[k] is String ? (v[k] as String).trim() : '';
-      out.add(
-        ReconcileVerdict(
-          trackId: batch[i].trackId,
-          title: s('title'),
-          artist: s('artist'),
-          version: s('version'),
-          album: s('album'),
-          genre: s('genre'),
-          year: v['year'] is int ? v['year'] as int : 0,
-          label: s('label'),
-          confidence: v['confidence'] is num
-              ? (v['confidence'] as num).round().clamp(0, 100)
-              : 0,
-          evidence: s('evidence'),
-        ),
-      );
+      if (s('title').isEmpty) continue;
+      out[i] = FixedName(s('artist'), s('title'), s('mix'));
     }
     return out;
   }

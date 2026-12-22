@@ -6,9 +6,11 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 
-import '../core/text.dart';
+import '../core/genres.dart';
+import 'gemini_api.dart';
 import 'online.dart';
 import 'parsers.dart';
+import 'youtube_music.dart';
 
 const appVersion = '3.1.0';
 const userAgent =
@@ -22,24 +24,14 @@ http.Client _client() {
   return IOClient(c);
 }
 
-/// The metadata services' HTTP client (Gemini has its own, see
-/// lib/services/cloud/). Each provider's fair-use rules are kept:
-/// MusicBrainz one request a second with a descriptive User-Agent, Deezer
-/// 50 per 5 s, GetSongBPM well under 3,000 an hour, Last.fm 5 a second.
+/// The online services' HTTP client (Gemini's listening has its own, see
+/// lib/services/cloud/). Requests to one service are spaced apart.
 class HttpOnline extends Online {
   HttpOnline({http.Client? client}) : web = client ?? _client();
 
   final http.Client web;
 
   final _last = <String, DateTime>{};
-
-  /// Album and artist pages already fetched this session: tracks of the
-  /// same album or artist reuse them instead of asking again.
-  final _deezerAlbums = <int, Object?>{};
-
-  static void _bound(Map<Object, Object?> m) {
-    if (m.length > 5000) m.clear();
-  }
 
   /// Waits so calls through [slot] are at least [gap] apart.
   Future<void> throttle(String slot, Duration gap) async {
@@ -82,170 +74,134 @@ class HttpOnline extends Online {
     }
   }
 
-  Future<Object?> getJson(
-    String url, [
-    Map<String, String> q = const {},
-  ]) async {
+  /// One YouTube Music request (see youtube_music.dart).
+  Future<Object?> _yt(String method, Map<String, Object?> more) async {
+    await throttle('ytmusic', const Duration(milliseconds: 150));
     final r = await _send(
-      () => web.get(_uri(url, q), headers: {'Accept': 'application/json'}),
-    );
-    final body = _json(r);
-    if (r.statusCode == 503 || r.statusCode == 429) {
-      throw OnlineException(
-        'the service is busy (rate limited); try again in a minute',
-      );
-    }
-    if (r.statusCode >= 400) {
-      final msg =
-          str(at(body, 'message')) ??
-          str(at(body, 'error/message')) ??
-          'request failed';
-      throw OnlineException('$msg (HTTP ${r.statusCode})');
-    }
-    return body;
-  }
-
-  Future<void> _mb() => throttle('mb', const Duration(milliseconds: 1050));
-
-  @override
-  Future<List<MbRecording>> musicbrainzRecordings(
-    String artist,
-    String title,
-  ) async {
-    await _mb();
-    final v = await getJson('https://musicbrainz.org/ws/2/recording', {
-      'query':
-          'recording:${luceneQuote(title)} AND artist:${luceneQuote(artist)}',
-      'fmt': 'json',
-      'limit': '5',
-    });
-    return parseMbRecordings(v);
-  }
-
-  Future<List<CatalogMatch>> deezer(String artist, String title) async {
-    const gap = Duration(milliseconds: 150);
-    await throttle('deezer', gap);
-    final v = await getJson('https://api.deezer.com/search', {
-      'q': '$artist $title',
-      'limit': '10',
-    });
-    if (str(at(v, 'error/message')) case final e?) {
-      throw OnlineException('Deezer: $e');
-    }
-    final wantT = baseTitle(title), wantA = baseArtist(artist);
-    final hits = list(at(v, 'data'))
-        .where((t) {
-          final sameT =
-              baseTitle(str(at(t, 'title')) ?? '') == wantT ||
-              baseTitle(str(at(t, 'title_short')) ?? '') == wantT;
-          final a = str(at(t, 'artist/name'));
-          return sameT && a != null && baseArtist(a) == wantA;
-        })
-        .take(3)
-        .toList();
-    if (hits.isEmpty) return [];
-    CatalogMatch? main;
-    for (var i = 0; i < hits.length; i++) {
-      await throttle('deezer', gap);
-      final t = await getJson(
-        'https://api.deezer.com/track/${integer(at(hits[i], 'id')) ?? 0}',
-      );
-      if (i == 0) {
-        final albumId = integer(at(t, 'album/id')) ?? 0;
-        Object? album = _deezerAlbums[albumId];
-        if (albumId > 0 && !_deezerAlbums.containsKey(albumId)) {
-          await throttle('deezer', gap);
-          try {
-            album = await getJson('https://api.deezer.com/album/$albumId');
-            _bound(_deezerAlbums);
-            _deezerAlbums[albumId] = album;
-          } on OnlineException {
-            album = null;
-          }
-        }
-        main = parseDeezer(t, album);
-        if (main?.bpm != null) break;
-      } else if (parseDeezer(t, null) case final other?) {
-        // Deezer lists a tempo on some editions only: borrow one of the same length.
-        final a = other.durationMs, b = main?.durationMs;
-        final sameLen = a != null && b != null && (a - b).abs() <= 3000;
-        if (sameLen && other.bpm != null) {
-          main?.bpm = other.bpm;
-          break;
-        }
-      }
-    }
-    return [?main];
-  }
-
-  @override
-  Future<List<CatalogMatch>> deezerLookup(String artist, String title) =>
-      deezer(artist, title);
-
-  @override
-  Future<List<CatalogMatch>> itunesLookup(String artist, String title) async {
-    // Apple asks for about 20 searches a minute.
-    await throttle('itunes', const Duration(milliseconds: 3100));
-    final v = await getJson('https://itunes.apple.com/search', {
-      'term': '${artist.replaceFirst(RegExp(r'\s*\([^)]+\)\s*$'), '')} $title'
-          .trim(),
-      'media': 'music',
-      'entity': 'song',
-      'limit': '10',
-    });
-    final wantT = baseTitle(title), wantA = baseArtist(artist);
-    final hits = parseItunes(v).where((m) {
-      final a = baseArtist(m.artist);
-      return baseTitle(m.title) == wantT &&
-          (a == wantA || a.contains(wantA) || wantA.contains(a));
-    }).toList();
-    // the original release before compilations
-    hits.sort((x, y) => (x.album == null ? 1 : 0) - (y.album == null ? 1 : 0));
-    return hits.take(2).toList();
-  }
-
-  @override
-  Future<List<CatalogMatch>> discogsLookup(
-    String token,
-    String artist,
-    String title,
-  ) async {
-    // 60 requests a minute with a token.
-    await throttle('discogs', const Duration(milliseconds: 1100));
-    final r = await _send(
-      () => web.get(
-        _uri('https://api.discogs.com/database/search', {
-          'type': 'release',
-          'artist': artist,
-          'track': title,
-          'per_page': '5',
-        }),
-        headers: {
+      () => web.post(
+        Uri.parse('$ytMusicApi/$method?alt=json&prettyPrint=false'),
+        headers: const {
           'Accept': 'application/json',
-          'Authorization': 'Discogs token=$token',
+          'Content-Type': 'application/json',
+          'Origin': 'https://music.youtube.com',
+          // "only what is necessary", so no consent page gets in between
+          'Cookie': 'SOCS=CAI',
         },
+        body: jsonEncode(ytMusicBody(DateTime.now(), more)),
       ),
-      prefix: 'Discogs',
+      prefix: 'YouTube',
     );
-    if (r.statusCode == 401 || r.statusCode == 403) {
-      throw OnlineException(
-        'Discogs rejected the token. Check it on the Analyse page.',
+    if (r.statusCode == 429 || r.statusCode == 403 || r.statusCode == 401) {
+      throw SourceDownException(
+        'YouTube is refusing lookups at the moment (HTTP ${r.statusCode})',
       );
     }
-    if (r.statusCode == 429) {
-      throw OnlineException('Discogs: too many requests, try again later');
-    }
     if (r.statusCode >= 400) {
-      throw OnlineException('Discogs error (HTTP ${r.statusCode})');
+      throw OnlineException('YouTube error (HTTP ${r.statusCode})');
     }
-    final wantA = baseArtist(artist);
-    return parseDiscogs(_json(r), artist, title)
-        .where((m) {
-          final a = baseArtist(m.artist);
-          return a == wantA || a.contains(wantA) || wantA.contains(a);
-        })
-        .take(2)
-        .toList();
+    return _json(r);
+  }
+
+  @override
+  Future<List<YtItem>> ytmusicSongs(String query) async => parseYtSearch(
+    await _yt('search', {'query': query, 'params': ytSongsFilter}),
+  );
+
+  @override
+  Future<List<YtItem>> ytmusicVideos(String query) async => parseYtSearch(
+    await _yt('search', {'query': query, 'params': ytVideosFilter}),
+  );
+
+  @override
+  Future<int?> ytmusicAlbumYear(String albumId) async =>
+      parseYtAlbumYear(await _yt('browse', {'browseId': albumId}));
+
+  @override
+  Future<YtVideoInfo> ytmusicVideo(String videoId) async => parseYtVideo(
+    await _yt('player', {
+      'videoId': videoId,
+      'playbackContext': {
+        'contentPlaybackContext': {
+          'signatureTimestamp':
+              DateTime.now().millisecondsSinceEpoch ~/ 86400000 - 1,
+        },
+      },
+    }),
+  );
+
+  /// Gemini answering from a live Google search. The key goes in a header,
+  /// never in the address.
+  @override
+  Future<GoogleTrack?> googleTrack(
+    String apiKey,
+    String artist,
+    String title,
+  ) async {
+    for (var attempt = 0; ; attempt++) {
+      final r = await _send(
+        () => web.post(
+          Uri.parse('$geminiApiBase/models/$geminiFlashModel:generateContent'),
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: jsonEncode({
+            'contents': [
+              {
+                'role': 'user',
+                'parts': [
+                  {'text': googleTrackPrompt(artist, title, djGenres)},
+                ],
+              },
+            ],
+            'tools': [
+              {'google_search': <String, Object?>{}},
+            ],
+            'generationConfig': {
+              'thinkingConfig': {'thinkingLevel': 'low'},
+            },
+          }),
+        ),
+        timeout: const Duration(seconds: 40),
+        prefix: 'Google Search',
+      );
+      if (r.statusCode == 429) {
+        // "slow down for a moment" is waited out once; a used-up daily
+        // quota is not
+        final wait = _retryAfter(r);
+        if (attempt == 0 && wait != null) {
+          await Future<void>.delayed(wait);
+          continue;
+        }
+        throw SourceDownException(
+          'the Google Search quota of your Gemini key is used up',
+        );
+      }
+      final body = _json(r);
+      if (r.statusCode >= 500) {
+        throw OnlineException(
+          'Google Search is having trouble (HTTP ${r.statusCode})',
+        );
+      }
+      if (r.statusCode >= 400) {
+        throw SourceDownException(
+          'Google Search refused the request: '
+          '${str(at(body, 'error/message')) ?? 'HTTP ${r.statusCode}'}',
+        );
+      }
+      return parseGoogleTrack(body);
+    }
+  }
+
+  /// How long Gemini asks to wait, when that is at most a minute and it is
+  /// not a daily limit.
+  static Duration? _retryAfter(http.Response r) {
+    final text = utf8.decode(r.bodyBytes, allowMalformed: true);
+    if (RegExp('per ?day', caseSensitive: false).hasMatch(text)) return null;
+    final s = RegExp(r'"retryDelay":\s*"(\d+)(?:\.\d+)?s"')
+        .firstMatch(text)?[1];
+    final n = s == null ? null : int.parse(s) + 1;
+    return n == null || n > 61 ? null : Duration(seconds: n);
   }
 
   @override
@@ -273,98 +229,6 @@ class HttpOnline extends Online {
     }
     return out.takeBytes();
   }
-
-  @override
-  Future<List<CatalogMatch>> getSongBpmLookup(
-    String apiKey,
-    String artist,
-    String title,
-  ) async {
-    // No published limit: stay well under 3,000 an hour.
-    await throttle('getsongbpm', const Duration(milliseconds: 1300));
-    final r = await _send(
-      () => web.get(
-        _uri('https://api.getsongbpm.com/search/', {
-          'type': 'both',
-          'lookup': 'song:$title artist:$artist',
-          'limit': '5',
-        }),
-        headers: {'Accept': 'application/json', 'X-API-KEY': apiKey},
-      ),
-    );
-    if (r.statusCode == 401 || r.statusCode == 403) {
-      throw OnlineException(
-        'GetSongBPM rejected the API key. Check it on the Analyse page.',
-      );
-    }
-    if (r.statusCode == 429) {
-      throw OnlineException('GetSongBPM: too many requests, try again later');
-    }
-    if (r.statusCode >= 400) {
-      throw OnlineException('GetSongBPM error (HTTP ${r.statusCode})');
-    }
-    final wantT = baseTitle(title), wantA = baseArtist(artist);
-    return [
-      for (final m in parseGetSongBpm(_json(r)))
-        if (baseTitle(m.title) == wantT &&
-            (m.artist.isEmpty || baseArtist(m.artist) == wantA))
-          m,
-    ];
-  }
-
-  Future<Object?> _lastfm(String apiKey, Map<String, String> q) async {
-    // Last.fm asks for no more than five requests a second per key.
-    await throttle('lastfm', const Duration(milliseconds: 220));
-    final v = await getJson('https://ws.audioscrobbler.com/2.0/', {
-      ...q,
-      'api_key': apiKey,
-      'format': 'json',
-      'autocorrect': '1',
-    });
-    final code = integer(at(v, 'error'));
-    if (code == 10 || code == 26) {
-      throw OnlineException(
-        'Last.fm rejected the API key. Check it on the Analyse page.',
-      );
-    }
-    if (code == 29) {
-      throw OnlineException('Last.fm: too many requests, try again later');
-    }
-    if (code == 6) return null; // track not found
-    if (code != null) {
-      throw OnlineException(
-        'Last.fm: ${str(at(v, 'message')) ?? 'error $code'}',
-      );
-    }
-    return v;
-  }
-
-  @override
-  Future<CatalogMatch?> lastfmTrack(
-    String apiKey,
-    String artist,
-    String title,
-  ) async => parseLastFmTrack(
-    await _lastfm(apiKey, {
-      'method': 'track.getInfo',
-      'artist': artist,
-      'track': title,
-    }),
-  );
-
-  @override
-  Future<List<(String, String, double)>> lastfmSimilar(
-    String apiKey,
-    String artist,
-    String title,
-  ) async => parseLastFmSimilar(
-    await _lastfm(apiKey, {
-      'method': 'track.getSimilar',
-      'artist': artist,
-      'track': title,
-      'limit': '25',
-    }),
-  );
 
   String? _spotifyToken;
   DateTime _spotifyTokenUntil = DateTime.fromMillisecondsSinceEpoch(0);

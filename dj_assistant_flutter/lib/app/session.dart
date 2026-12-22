@@ -60,6 +60,7 @@ class AppSession {
        online = online ?? HttpOnline(),
        secrets = secrets ?? platformSecrets(),
        jobs = jobs ?? JobsController() {
+    forgetRetiredServices(cat, this.secrets);
     scan = ScanService(dbPath);
     _scanSub = scan.progress.listen((s) => lastScan = s);
   }
@@ -240,7 +241,7 @@ class AppSession {
     ].join('; ');
   }
 
-  /// The Analyse button: the Cloud Analysis crew (Scout, Librarian, Gemini
+  /// The Analyse button: the Cloud Analysis crew (Scout, Tag race, Gemini
   /// Brain, Clerk) on new and incomplete tracks, every track, or [ids].
   /// After scans it runs on new and incomplete tracks by itself.
   Map<String, Object?> runAnalyse({String scope = 'new', List<int>? ids}) {

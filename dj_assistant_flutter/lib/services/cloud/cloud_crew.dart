@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -22,7 +21,7 @@ import '../../online/online.dart';
 import 'audio_snippet_service.dart';
 import 'cover_art.dart';
 import 'gemini_cloud_service.dart';
-import 'online_metadata_service.dart';
+import 'tag_race.dart';
 import 'throughput.dart';
 import 'transcode_check.dart';
 
@@ -30,19 +29,21 @@ import 'transcode_check.dart';
 const crewStages = [
   (
     'Scout',
-    'Finds tracks whose audio is not in the cache or whose tags are incomplete.',
+    'Reads file names and finds tracks that still need tags or listening.',
   ),
   (
-    'Librarian',
-    'Asks MusicBrainz, Deezer, GetSongBPM and Last.fm (the ones you switched on).',
+    'Tag race',
+    'Asks Google Search, YouTube Music and YouTube at once; the first with '
+        'genre and year wins.',
   ),
   (
     'Gemini Brain',
-    'Hears a 25-second snippet, judges the metadata and makes sound-alike vectors.',
+    'Hears a 25-second snippet for energy, mood and cues, and makes '
+        'sound-alike vectors.',
   ),
   (
     'Clerk',
-    'Caches the analysis and writes the findings into Changes (Suggestions).',
+    'Writes the changes into your files and Serato, and adds cover art.',
   ),
 ];
 
@@ -67,13 +68,6 @@ const geminiStartWidth = 6;
 /// The most Gemini requests at once (Settings can lower it with
 /// `gemini_max_parallel`).
 const geminiMaxWidth = 24;
-
-/// Judge batches at once.
-const judgeConcurrency = 3;
-
-/// How many tracks the Librarian looks up at once (each provider still
-/// keeps its own speed limit, so this only keeps every provider busy).
-const librarianConcurrency = 16;
 
 /// ffmpeg processes (and file hashes) at once: the computer's cores, 2–8.
 int get snippetWorkers => Platform.numberOfProcessors.clamp(2, 8);
@@ -104,28 +98,39 @@ List<int> _ids(Catalogue cat, String where, [List<Object?> args = const []]) =>
         r['id'] as int,
     ];
 
-/// The tracks a run covers.
+/// The tracks a run covers. "New" means: never looked up by the tag sources
+/// ([metadataScope], when any is on), not heard by Gemini ([listen]), or
+/// without an artist, title or audio fingerprint.
 List<int> analyseScope(
   Catalogue cat,
   String scope,
-  List<int>? chosen,
-) => switch (scope) {
-  'ids' => [
-    for (final i in _ids(cat, '1'))
-      if (chosen?.contains(i) ?? false) i,
-  ],
-  'all' => _ids(cat, '1'),
-  _ => _ids(
-    cat,
-    't.id NOT IN (SELECT track_id FROM catalog_checked) OR '
-    "t.id NOT IN (SELECT track_id FROM analysis WHERE status='ok') OR "
-    't.audio_sha256 IS NULL OR '
-    't.audio_sha256 NOT IN (SELECT audio_sha256 FROM cloud_analysis_cache) OR '
-    'COALESCE(u.title, t.title) IS NULL OR COALESCE(u.artist, t.artist) IS NULL OR '
-    'COALESCE(u.genre, t.genre) IS NULL OR COALESCE(u.year, t.year) IS NULL OR '
-    'COALESCE(u.bpm, t.bpm_tag) IS NULL OR COALESCE(u.musical_key, t.key_tag) IS NULL',
-  ),
-};
+  List<int>? chosen, {
+  bool listen = true,
+  bool race = true,
+}) {
+  final all = _ids(cat, '1');
+  if (scope == 'all') return all;
+  if (scope == 'ids') {
+    final want = {...?chosen};
+    return [
+      for (final i in all)
+        if (want.contains(i)) i,
+    ];
+  }
+  final due = {
+    if (race) ...metadataScope(cat, scope, all),
+    ..._ids(
+      cat,
+      't.audio_sha256 IS NULL OR '
+      '${listen ? 't.audio_sha256 NOT IN (SELECT audio_sha256 FROM cloud_analysis_cache) OR ' : ''}'
+      'COALESCE(u.title, t.title) IS NULL OR COALESCE(u.artist, t.artist) IS NULL',
+    ),
+  };
+  return [
+    for (final i in all)
+      if (due.contains(i)) i,
+  ];
+}
 
 /// Fills empty artist and title fields from file names. Returns how many.
 int fillFromNames(Catalogue cat, List<int> ids) {
@@ -154,27 +159,102 @@ int fillFromNames(Catalogue cat, List<int> ids) {
   return n;
 }
 
-/// Tracks whose metadata the Librarian and the Judge still need to see.
-/// "New" runs skip tracks with genre, year, album and label all filled and
-/// tracks checked in the last 90 days; "every track" and chosen tracks are
-/// always asked.
+/// The setting that says the DJ has agreed to look up the whole library (the
+/// Analyse page asks first, showing how many searches it takes).
+const wholeLibraryOk = 'tag_race_library_ok';
+
+/// Tracks the tag sources still need to see. "New" runs take tracks never
+/// looked up, and those without a genre or year again after 90 days. Until
+/// the DJ has agreed to a whole-library run ([wholeLibraryOk]) only songs
+/// added since the sources were switched on count as new. "Every track" and
+/// chosen tracks are always looked up.
 List<int> metadataScope(Catalogue cat, String scope, List<int> ids) {
   if (scope != 'new' || ids.isEmpty) return ids;
-  final since = nowMs() - 90 * 24 * 3600 * 1000;
   final want = ids.toSet();
+  final since = cat.getSetting(wholeLibraryOk) == '1'
+      ? 0
+      : int.tryParse(cat.getSetting('tag_race_since') ?? '') ?? nowMs();
   return [
     for (final r in cat.db.select(
       'SELECT t.id FROM tracks t LEFT JOIN track_user u ON u.track_id=t.id '
-      'WHERE t.id NOT IN (SELECT track_id FROM catalog_checked WHERE checked_at>?) '
+      'LEFT JOIN catalog_checked c ON c.track_id=t.id '
+      'WHERE (c.track_id IS NULL AND t.first_seen_at>=?) OR (c.checked_at<? '
       "AND (NULLIF(TRIM(COALESCE(u.genre, t.genre)), '') IS NULL "
-      'OR COALESCE(u.year, t.year) IS NULL '
-      "OR NULLIF(TRIM(COALESCE(u.album, t.album)), '') IS NULL "
-      "OR NULLIF(TRIM(COALESCE(u.record_label, t.label)), '') IS NULL) "
-      'ORDER BY t.id',
-      [since],
+      'OR COALESCE(u.year, t.year) IS NULL)) ORDER BY t.id',
+      [since, nowMs() - 90 * 24 * 3600 * 1000],
     ))
       if (want.contains(r['id'])) r['id'] as int,
   ];
+}
+
+/// What a run would ask of the tag sources: tracks, and Google searches
+/// (one per song not already answered).
+class RaceEstimate {
+  const RaceEstimate(this.tracks, this.googleSearches);
+  final int tracks, googleSearches;
+}
+
+/// [RaceEstimate] for [scope], as if the DJ had agreed to the whole library.
+RaceEstimate estimateRace(
+  Catalogue cat,
+  Secrets secrets,
+  String scope,
+  List<int>? chosen,
+) {
+  final sources = TagRace.activeSources(cat, secrets);
+  if (sources.isEmpty) return const RaceEstimate(0, 0);
+  final ids = analyseScope(cat, scope == 'new' ? 'all' : scope, chosen).toSet();
+  final cache = SourceCache(cat);
+  final songs = <String>{};
+  var tracks = 0;
+  for (final r in cat.db.select(
+    'SELECT t.id, COALESCE(u.artist, t.artist, \'\') AS a, '
+    'COALESCE(u.title, t.title, t.file_name) AS ti, c.checked_at '
+    'FROM tracks t LEFT JOIN track_user u ON u.track_id=t.id '
+    'LEFT JOIN catalog_checked c ON c.track_id=t.id',
+  )) {
+    if (!ids.contains(r['id'])) continue;
+    if (scope == 'new' && r['checked_at'] != null) continue;
+    tracks++;
+    final a = r['a'] as String, t = r['ti'] as String;
+    if (sources.contains(googleSource) &&
+        !songs.contains(SourceCache.songKey(a, t)) &&
+        !cache.get(googleSource.id, a, t).$1) {
+      songs.add(SourceCache.songKey(a, t));
+    }
+  }
+  return RaceEstimate(tracks, songs.length);
+}
+
+/// Puts a race's [result] on [trackId] by the DJ's rules: genre and year
+/// replace what is there; artist and title only where the match is sure (the
+/// race leaves the others out); an album fills an empty one. Every change is
+/// listed under Changes and can be undone. Returns how many were applied.
+int applyRace(Catalogue cat, int trackId, RaceResult result, ApplyMode mode) {
+  if (result.winner == null) return 0;
+  final album = cat.db.select(
+    'SELECT COALESCE(u.album, t.album) AS v FROM tracks t '
+    'LEFT JOIN track_user u ON u.track_id=t.id WHERE t.id=?',
+    [trackId],
+  ).firstOrNull?['v'];
+  final hasAlbum = '${album ?? ''}'.trim().isNotEmpty;
+  var n = 0;
+  for (final MapEntry(key: field, :value) in result.values.entries) {
+    if (field == 'album' && hasAlbum) continue;
+    n += suggestAndApply(
+      cat,
+      trackId,
+      {field: value},
+      source: result.from[field]!,
+      evidence:
+          'Same song at ${(result.confidence * 100).round()}%. '
+          '${result.winner} answered first.',
+      confidence: result.confidence,
+      mode: mode,
+      vetted: true,
+    );
+  }
+  return n;
 }
 
 /// One track's facts the stages pass along.
@@ -183,35 +263,23 @@ class _Track {
     : id = r['id'] as int,
       path = r['path'] as String,
       fileName = r['file_name'] as String,
-      folder = p.basename(p.dirname(r['path'] as String)),
       durationMs = r['duration_ms'] as int?,
       sha = r['audio_sha256'] as String?,
-      tags = {
-        'title': r['title'],
-        'artist': r['artist'],
-        'album': r['album'],
-        'genre': r['genre'],
-        'year': r['year'],
-        'label': r['label'],
-        'bpm': r['bpm'],
-        'key': r['k'],
-        'comment': r['comment'],
-      };
+      artist = '${r['artist'] ?? ''}'.trim(),
+      title = '${r['title'] ?? ''}'.trim(),
+      album = '${r['album'] ?? ''}'.trim(),
+      genre = r['genre'] as String?;
   final int id;
-  final String path, fileName, folder;
+  final String path, fileName, artist, title, album;
+  final String? genre;
   final int? durationMs;
   String? sha;
-  final Map<String, Object?> tags;
   CloudAnalysis? audio;
-  List<MetadataCandidate> candidates = const [];
-
-  String get artist => '${tags['artist'] ?? ''}'.trim();
-  String get title => '${tags['title'] ?? ''}'.trim();
 
   String get metadataText => [
     if (artist.isNotEmpty) artist,
     if (title.isNotEmpty) title,
-    if (tags['genre'] != null) '${tags['genre']}',
+    ?genre,
     fileName,
   ].join(' · ');
 }
@@ -224,10 +292,8 @@ List<_Track> _load(Catalogue cat, List<int> ids) {
       for (final r in cat.db.select(
         'SELECT t.id, t.path, t.file_name, t.duration_ms, t.audio_sha256, '
         'COALESCE(u.title, t.title) AS title, COALESCE(u.artist, t.artist) AS artist, '
-        'COALESCE(u.album, t.album) AS album, COALESCE(u.genre, t.genre) AS genre, '
-        'COALESCE(u.year, t.year) AS year, COALESCE(u.record_label, t.label) AS label, '
-        'COALESCE(u.bpm, t.bpm_tag) AS bpm, COALESCE(u.musical_key, t.key_tag) AS k, '
-        't.comment FROM tracks t LEFT JOIN track_user u ON u.track_id=t.id '
+        'COALESCE(u.album, t.album) AS album, COALESCE(u.genre, t.genre) AS genre '
+        'FROM tracks t LEFT JOIN track_user u ON u.track_id=t.id '
         'WHERE t.id IN (${chunk.join(',')}) ORDER BY t.id',
       ))
         _Track(r),
@@ -242,11 +308,12 @@ List<_Track> _load(Catalogue cat, List<int> ids) {
 /// 1. **Scout**: names from file names, Serato's own BPM/key, the audio
 ///    SHA-256 of tracks scanned before 3.0, and every cache hit applied at
 ///    once with no API call.
-/// 2. **Librarian**: the opt-in metadata services, concurrently.
-/// 3. **Gemini Brain**: snippet → gemini-3.8-flash analysis, the Judge in
-///    batches of [reconcileBatchSize], and gemini-embedding-2 vectors.
-/// 4. **Clerk**: the cache, Suggestions (honouring the apply mode), then
-///    applied changes into the files and Serato.
+/// 2. **Tag race**: every switched-on tag source asked at once per track
+///    (tag_race.dart); results are applied as they arrive.
+/// 3. **Gemini Brain**: snippet → gemini-3.8-flash for energy, mood and
+///    cues, and gemini-embedding-2 vectors. Runs alongside the race.
+/// 4. **Clerk**: applied changes into the files and Serato, cover art and
+///    the fake-bitrate check.
 JobBody cloudCrewJob(
   CrewPlan plan, {
   required Online Function() makeOnline,
@@ -264,18 +331,39 @@ JobBody cloudCrewJob(
   }
 
   try {
-    final ids = analyseScope(cat, plan.scope, plan.ids);
-    if (ids.isEmpty) {
+    final secrets = makeSecrets();
+    final geminiKey = serviceEnabled(cat, 'gemini')
+        ? secrets.get('gemini')
+        : null;
+    final online = makeOnline();
+    final race = TagRace.forCatalogue(cat, online, secrets);
+    // Serato's BPM and key, for every track that has none yet
+    final (fromSerato, _) = syncSeratoAnalysis(
+      cat,
+      plan.seratoDirs,
+      ids: plan.scope == 'new'
+          ? _ids(
+              cat,
+              'COALESCE(u.bpm, t.bpm_tag) IS NULL OR '
+              'COALESCE(u.musical_key, t.key_tag) IS NULL',
+            )
+          : analyseScope(cat, plan.scope, plan.ids),
+    );
+    if (fromSerato > 0) steps.add('Serato BPM/key for $fromSerato track(s)');
+    final ids = analyseScope(
+      cat,
+      plan.scope,
+      plan.ids,
+      listen: geminiKey != null,
+      race: !race.isEmpty,
+    );
+    if (ids.isEmpty && fromSerato == 0) {
       const m = 'Nothing to do: every track is analysed and checked.';
       ctx
         ..message = m
         ..result = {'summary': m};
       return;
     }
-    final secrets = makeSecrets();
-    final geminiKey = serviceEnabled(cat, 'gemini')
-        ? secrets.get('gemini')
-        : null;
     final gemini = geminiKey == null
         ? null
         : (makeGemini ?? (k) => GeminiCloudService(k))(geminiKey);
@@ -285,15 +373,12 @@ JobBody cloudCrewJob(
     final vectors = EmbeddingStore(cat);
 
     // ---------------------------------------------------------------- Scout
-    ctx.message = '[1/4] Scout: reading names and Serato\'s analysis…';
+    ctx.message = '[1/4] Scout: reading file names…';
     final named = fillFromNames(cat, ids);
     if (named > 0) steps.add('$named field(s) filled from file names');
     final fixed = autopilotLocalFixes(cat);
     if (fixed > 0) steps.add('Autopilot fixed $fixed empty field(s) offline');
     if (await ctx.checkpoint()) return;
-    final (fromSerato, _) = syncSeratoAnalysis(cat, plan.seratoDirs, ids: ids);
-    if (fromSerato > 0) steps.add('Serato BPM/key for $fromSerato track(s)');
-
     final tracks = _load(cat, ids);
     final unhashed = tracks.where((t) => t.sha == null).toList();
     ctx
@@ -323,7 +408,9 @@ JobBody cloudCrewJob(
     for (final t in tracks) {
       if (t.sha != null) t.audio = cache.get(t.sha!);
     }
-    final metaIds = metadataScope(cat, plan.scope, ids).toSet();
+    final metaIds = race.isEmpty
+        ? const <int>{}
+        : metadataScope(cat, plan.scope, ids).toSet();
     final needMeta = [
       for (final t in tracks)
         if (metaIds.contains(t.id)) t,
@@ -335,26 +422,68 @@ JobBody cloudCrewJob(
               if (t.sha != null && !vectors.has(t.id)) t,
           ];
 
-    if (gemini == null) {
-      steps.add(
-        'Gemini is off, so ${needAudio.length} track(s) wait for analysis '
-        '(turn it on and add your key on the Analyse page)',
-      );
+    if (race.isEmpty) {
+      steps.add('no tag sources are on (turn them on on the Analyse page)');
     }
 
-    // -------------------------------- Librarian, Gemini Brain and the Judge
-    // They run together as a pipeline: Gemini listens while the Librarian
-    // asks the metadata services, and each Judge batch starts as soon as
-    // its tracks have both answers, so the run takes about as long as its
-    // slowest part instead of the sum of all three.
-    final lib = OnlineMetadataService.forCatalogue(cat, makeOnline(), secrets)
-      ..whenNeeded = (cat.getSetting('librarian_when_needed') ?? '1') == '1'
-      ..cache = LookupCache(cat);
-    final verdicts = <ReconcileVerdict>[];
+    // -------------------------------------------- Tag race and Gemini Brain
+    // They run side by side, so the run takes about as long as its slower
+    // half.
     final heardShas = <String>{};
-    var analysed = 0, embedded = 0, found = 0, fromLookupCache = 0;
-    var libDone = 0, listened = 0, judged = 0;
-    if (gemini != null) {
+    var analysed = 0, embedded = 0, listened = 0;
+    var raced = 0, tagged = 0, applied = 0, suggested = 0;
+    // one request per distinct audio: copies of a file share the answer
+    final bySha = <String, List<_Track>>{};
+    for (final t in tracks) {
+      if (t.sha != null) (bySha[t.sha!] ??= []).add(t);
+    }
+    final audioShas = {for (final t in needAudio) t.sha!};
+    final vectorIds = {for (final t in needVector) t.id};
+    final vectorShas = {for (final t in needVector) t.sha!};
+    final work = [
+      if (gemini != null)
+        for (final MapEntry(key: sha, value: group) in bySha.entries)
+          if (audioShas.contains(sha) || vectorShas.contains(sha)) group.first,
+    ];
+    ctx
+      ..total = work.length + needMeta.length
+      ..progressTo(0);
+    void show() {
+      final racing = raced < needMeta.length;
+      ctx.message =
+          '[${racing ? 2 : 3}/4] ${racing ? 'Tag race' : 'Gemini Brain'}: '
+          '${[if (needMeta.isNotEmpty) 'looked up $raced of ${needMeta.length}', if (work.isNotEmpty) 'heard $listened of ${work.length}'].join(' · ')}';
+    }
+
+    Future<void> racing() => race.all(needMeta, ctx.checkpoint, (t) async {
+      try {
+        final r = await race.lookup(
+          t.artist,
+          t.title,
+          wantAlbum: t.album.isEmpty,
+        );
+        final before = _pending(cat, t.id);
+        applied += applyRace(cat, t.id, r, mode);
+        suggested += _pending(cat, t.id) - before;
+        if (r.winner != null) tagged++;
+        // a track nobody could be asked about is tried again next time
+        if (r.lookedUp) {
+          cat.db.execute(
+            'INSERT OR REPLACE INTO catalog_checked (track_id, checked_at) VALUES (?,?)',
+            [t.id, nowMs()],
+          );
+        }
+        ctx.tick();
+      } on Object catch (e) {
+        note(e);
+        ctx.tick(ok: false);
+      }
+      raced++;
+      show();
+    });
+
+    Future<void> brain() async {
+      if (gemini == null || work.isEmpty) return;
       final maxWidth =
           int.tryParse(cat.getSetting('gemini_max_parallel') ?? '') ??
           geminiMaxWidth;
@@ -374,127 +503,6 @@ JobBody cloudCrewJob(
       }
       final snippets = (makeSnippets ?? AudioSnippetService.new)();
       final ffmpeg = Gate(snippetWorkers);
-      final judgeGate = Gate(judgeConcurrency);
-
-      // one request per distinct audio: copies of a file share the answer
-      final bySha = <String, List<_Track>>{};
-      for (final t in tracks) {
-        if (t.sha != null) (bySha[t.sha!] ??= []).add(t);
-      }
-      final audioShas = {for (final t in needAudio) t.sha!};
-      final vectorIds = {for (final t in needVector) t.id};
-      final vectorShas = {for (final t in needVector) t.sha!};
-      final work = [
-        for (final MapEntry(key: sha, value: group) in bySha.entries)
-          if (audioShas.contains(sha) || vectorShas.contains(sha)) group.first,
-      ];
-      final useLibrarian = !lib.isEmpty && needMeta.isNotEmpty;
-      if (lib.isEmpty && needMeta.isNotEmpty) {
-        steps.add(
-          'no metadata services are on; the Judge used tags and audio only',
-        );
-      }
-
-      // what each Judge input waits for
-      final heard = {for (final sha in audioShas) sha: Completer<void>()};
-      final looked = {for (final t in needMeta) t.id: Completer<void>()};
-      ctx
-        ..total =
-            work.length + (useLibrarian ? needMeta.length : 0) + needMeta.length
-        ..progressTo(0);
-      void show() {
-        final parts = [
-          if (work.isNotEmpty)
-            'heard $listened of ${work.length} '
-                '(${listenLimit.width} at once)',
-          if (useLibrarian) 'Librarian $libDone of ${needMeta.length}',
-          if (needMeta.isNotEmpty) 'Judge $judged of ${needMeta.length}',
-        ];
-        final stage = listened < work.length || needMeta.isNotEmpty ? 3 : 2;
-        ctx.message =
-            '[$stage/4] ${stage == 3 ? 'Gemini Brain' : 'Librarian'}: '
-            '${parts.join(' · ')}';
-      }
-
-      // the Judge: batches fill as tracks become ready
-      final ready = <_Track>[];
-      final judging = <Future<void>>[];
-      void judge(List<_Track> batch) {
-        judging.add(
-          judgeGate.run(() async {
-            if (await ctx.checkpoint()) return;
-            try {
-              final v = await gemini.reconcileMetadataBatch([
-                for (final t in batch)
-                  TrackReconcileInput(
-                    trackId: t.id,
-                    fileName: t.fileName,
-                    folder: t.folder,
-                    tags: t.tags,
-                    audio: t.audio,
-                    candidates: t.candidates,
-                  ),
-              ]);
-              verdicts.addAll(v);
-              for (final _ in batch) {
-                ctx.tick();
-              }
-            } on Object catch (e) {
-              note(e);
-              for (final _ in batch) {
-                ctx.tick(ok: false);
-              }
-            }
-            judged += batch.length;
-            show();
-          }),
-        );
-      }
-
-      void readyForJudge(_Track t) {
-        ready.add(t);
-        if (ready.length >= reconcileBatchSize) {
-          judge(List.of(ready));
-          ready.clear();
-        }
-      }
-
-      final waits = [
-        for (final t in needMeta)
-          Future.wait([
-            looked[t.id]!.future,
-            if (heard[t.sha] case final h?) h.future,
-          ]).then((_) => readyForJudge(t)),
-      ];
-
-      // the Librarian
-      final Future<void> librarian = useLibrarian
-          ? runPool(needMeta, () => librarianConcurrency, ctx.checkpoint, (
-              t,
-            ) async {
-              try {
-                final res = await lib.lookup(
-                  t.artist,
-                  t.title,
-                  needBpmKey: t.tags['bpm'] == null || t.tags['key'] == null,
-                );
-                t.candidates = res.candidates;
-                if (res.candidates.isNotEmpty) found++;
-                if (res.cached) fromLookupCache++;
-                res.errors.forEach((k, v) => note('$k: $v'));
-              } on Object catch (e) {
-                note(e);
-              }
-              libDone++;
-              ctx.tick();
-              show();
-              looked[t.id]!.complete();
-            })
-          : Future<void>.sync(() {
-              for (final c in looked.values) {
-                c.complete();
-              }
-            });
 
       // Gemini listening: snippets made ahead on every core, requests as
       // wide as the key allows
@@ -567,11 +575,10 @@ JobBody cloudCrewJob(
         } finally {
           listened++;
           show();
-          if (!(heard[sha]?.isCompleted ?? true)) heard[sha]!.complete();
         }
       }
 
-      Future<void> listening() async {
+      {
         final inFlight = <Future<void>>{};
         await for (final (t, snip, err) in prefetch<_Track, AudioSnippet>(
           work,
@@ -598,66 +605,34 @@ JobBody cloudCrewJob(
         await Future.wait(inFlight);
       }
 
-      show();
-      await Future.wait([librarian, listening()]);
-      if (await ctx.checkpoint()) return;
-      // a cancelled or failed listen still frees its tracks for the Judge
-      for (final c in [...heard.values, ...looked.values]) {
-        if (!c.isCompleted) c.complete();
-      }
-      await Future.wait(waits);
-      if (ready.isNotEmpty) judge(List.of(ready));
-      await Future.wait(judging);
-      if (await ctx.checkpoint()) return;
+      steps.add(
+        'Gemini heard $analysed track(s)'
+        '${embedded > 0 ? ' and made $embedded sound-alike vector(s)' : ''}'
+        ', up to ${listenLimit.width} at once'
+        '${listenLimit.throttled > 0 ? ' (slowed down ${listenLimit.throttled}× for the key\'s quota)' : ''}',
+      );
+    }
 
-      if (useLibrarian) {
-        steps.add(
-          '${lib.enabled.length} service(s) found candidates for '
-          '$found of ${needMeta.length} track(s)'
-          '${fromLookupCache > 0 ? ' ($fromLookupCache remembered from earlier runs)' : ''}',
-        );
-      }
-      if (work.isNotEmpty) {
-        steps.add(
-          'Gemini heard $analysed track(s)'
-          '${embedded > 0 ? ' and made $embedded sound-alike vector(s)' : ''}'
-          ', up to ${listenLimit.width} at once'
-          '${listenLimit.throttled > 0 ? ' (slowed down ${listenLimit.throttled}× for the key\'s quota)' : ''}',
-        );
-      }
+    show();
+    await Future.wait([racing(), brain()]);
+    race.close(cat);
+    if (await ctx.checkpoint()) return;
+    race.stopped.forEach((id, why) => note('${sourceName(id)}: $why'));
+    if (needMeta.isNotEmpty) {
+      steps.add(
+        'the tag sources found $tagged of ${needMeta.length} track(s)'
+        '${race.summary.isEmpty ? '' : ' (${race.summary})'}',
+      );
     }
 
     // ---------------------------------------------------------------- Clerk
-    ctx.message = '[4/4] Clerk: writing findings into Changes…';
-    var fromAudio = 0;
+    ctx.message = '[4/4] Clerk: filing what Gemini heard…';
     for (final t in tracks) {
       if (t.audio != null && heardShas.contains(t.sha)) {
         cache.applyTo(t.id, t.audio!);
-        fromAudio++;
       }
     }
-    var suggested = 0, applied = 0;
-    final checkedAt = nowMs();
-    for (final v in verdicts) {
-      final before = _pending(cat, v.trackId);
-      applied += suggestAndApply(
-        cat,
-        v.trackId,
-        v.fields,
-        source: 'Gemini Judge',
-        evidence: v.evidence.isEmpty
-            ? 'Reconciled by $geminiFlashModel.'
-            : v.evidence,
-        confidence: v.confidence / 100,
-        mode: mode,
-      );
-      suggested += _pending(cat, v.trackId) - before;
-      cat.db.execute(
-        'INSERT OR REPLACE INTO catalog_checked (track_id, checked_at) VALUES (?,?)',
-        [v.trackId, checkedAt],
-      );
-    }
-    if (fromAudio > 0 || verdicts.isNotEmpty) {
+    if (tagged > 0) {
       steps.add(
         '${mode.label}: $applied change(s) applied'
         '${suggested > 0 ? ', $suggested waiting for review under Changes' : ''}',
@@ -677,13 +652,21 @@ JobBody cloudCrewJob(
         'wrote $written file(s)${failed > 0 ? ' ($failed could not be written)' : ''}',
       );
     }
-    // cover art for files with none, from the covers the Librarian found
+    // cover art for files with none
     if (autoCoverArtOn(cat) && !ctx.cancelled) {
       final writer = SafeWriteService(cat, plan.dataDir);
       final due = writer.enabled ? coverArtDue(cat, ids) : const <int>[];
       if (due.isNotEmpty) {
         ctx.message = '[4/4] Clerk: adding cover art…';
-        final art = await addMissingCovers(cat, lib.online, writer, due);
+        final covers = TagRace.forCatalogue(cat, online, secrets);
+        final art = await addMissingCovers(
+          cat,
+          online,
+          writer,
+          due,
+          race: covers,
+        );
+        covers.close(cat);
         if (art.summary.isNotEmpty) steps.add(art.summary);
       }
     }
@@ -734,7 +717,9 @@ JobBody cloudCrewJob(
       'tracks': ids.length,
       'analysed': analysed,
       'embedded': embedded,
-      'judged': verdicts.length,
+      'raced': raced,
+      'tagged': tagged,
+      'sources': {for (final e in race.stats.entries) e.key: e.value.toJson()},
       'applied': applied,
       'suggested': suggested,
       'seconds': secs,

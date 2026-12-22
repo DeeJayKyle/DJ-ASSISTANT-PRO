@@ -129,7 +129,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 sw(
                   'auto_artwork',
                   'Add missing cover art',
-                  sub: 'Songs whose files have no picture get the release cover found by the online analysers (Deezer, Apple, Discogs). A picture already in a file is never replaced. Needs writing to music files to be on.',
+                  sub: 'Songs whose files have no picture get the release cover found on YouTube Music. A picture already in a file is never replaced. Needs writing to music files to be on.',
                 ),
                 sw(
                   'auto_transcode_check',

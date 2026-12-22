@@ -128,9 +128,8 @@ const hubs = <Hub>[
         'Analyse',
         Icons.travel_explore_outlined,
         hint:
-            'The Cloud Analysis crew: Gemini hears each track and judges its '
-            'tags against MusicBrainz, Deezer, GetSongBPM and Last.fm. '
-            'Findings go to Changes.',
+            'Looks up genre, year, artist and title on Google and YouTube, '
+            'and lets Gemini hear energy, mood and cues.',
         related: ['suggestions', 'duplicates'],
       ),
       HubTab(

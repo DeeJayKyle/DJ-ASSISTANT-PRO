@@ -4,8 +4,8 @@ import 'beatgrid.dart';
 import 'catalogue.dart';
 import 'serato_tags.dart';
 
-/// One track's audio analysis as the app shows it. Since 3.0 every estimate
-/// comes from Gemini (`lib/services/cloud/`), cached by the audio's SHA-256
+/// One track's audio analysis as the app shows it. Energy, mood and
+/// cues come from Gemini (`lib/services/cloud/`), cached by the audio's SHA-256
 /// in `cloud_analysis_cache` and mirrored here per track so the Library,
 /// rules and crate templates keep reading the same `analysis` columns.
 ///
@@ -65,15 +65,12 @@ class AnalysisStore {
   BeatGrid? beatgridFor(int trackId, String path) =>
       readSeratoAnalysis(path).beatgrid;
 
-  /// Records a cloud analysis for [trackId]. [method] is the model id.
+  /// Records what Gemini heard in [trackId]. [method] is the model id. A BPM
+  /// and key already in the row (from earlier versions) stay.
   void storeCloud(
     int trackId, {
     required String method,
     required String version,
-    double? bpm,
-    double? bpmAlt,
-    String? musicalKey,
-    String? camelot,
     int? energy,
     int? introEndMs,
     int? outroStartMs,
@@ -86,10 +83,14 @@ class AnalysisStore {
     );
     if (t.isEmpty) return;
     cat.db.execute(
-      'INSERT OR REPLACE INTO analysis (track_id, method, version, analysed_at, file_size, file_mtime, status, error, '
-      'bpm, bpm_confidence, bpm_alt, musical_key, camelot, key_confidence, energy, intro_end_ms, outro_start_ms, '
-      'cues_json, warnings_json, duration_ms) '
-      "VALUES (?,?,?,?,?,?,'ok',NULL,?,?,?,?,?,?,?,?,?,?,?,?)",
+      'INSERT INTO analysis (track_id, method, version, analysed_at, file_size, file_mtime, status, error, '
+      'energy, intro_end_ms, outro_start_ms, cues_json, warnings_json, duration_ms) '
+      "VALUES (?,?,?,?,?,?,'ok',NULL,?,?,?,?,?,?) "
+      'ON CONFLICT(track_id) DO UPDATE SET method=excluded.method, version=excluded.version, '
+      'analysed_at=excluded.analysed_at, file_size=excluded.file_size, file_mtime=excluded.file_mtime, '
+      'status=excluded.status, error=NULL, energy=excluded.energy, intro_end_ms=excluded.intro_end_ms, '
+      'outro_start_ms=excluded.outro_start_ms, cues_json=excluded.cues_json, '
+      'warnings_json=excluded.warnings_json, duration_ms=excluded.duration_ms',
       [
         trackId,
         method,
@@ -97,12 +98,6 @@ class AnalysisStore {
         nowMs(),
         t.first['file_size'],
         t.first['file_mtime'],
-        bpm,
-        bpm == null ? null : 0.8,
-        bpmAlt,
-        musicalKey,
-        camelot,
-        camelot == null ? null : 0.8,
         energy,
         introEndMs,
         outroStartMs,
@@ -121,8 +116,11 @@ class AnalysisStore {
     );
     if (t.isEmpty) return;
     cat.db.execute(
-      'INSERT OR REPLACE INTO analysis (track_id, method, version, analysed_at, file_size, file_mtime, status, error) '
-      "VALUES (?,?,'cloud',?,?,?,'error',?)",
+      'INSERT INTO analysis (track_id, method, version, analysed_at, file_size, file_mtime, status, error) '
+      "VALUES (?,?,'cloud',?,?,?,'error',?) "
+      'ON CONFLICT(track_id) DO UPDATE SET method=excluded.method, version=excluded.version, '
+      'analysed_at=excluded.analysed_at, file_size=excluded.file_size, file_mtime=excluded.file_mtime, '
+      'status=excluded.status, error=excluded.error',
       [
         trackId,
         method,

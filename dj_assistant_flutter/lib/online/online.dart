@@ -7,6 +7,8 @@ library;
 
 import 'dart:typed_data';
 
+import 'youtube_music.dart';
+
 class OnlineException implements Exception {
   OnlineException(this.message);
   final String message;
@@ -14,54 +16,10 @@ class OnlineException implements Exception {
   String toString() => message;
 }
 
-class MbRecording {
-  MbRecording({
-    required this.mbid,
-    required this.title,
-    required this.artist,
-    required this.score,
-    this.firstReleaseDate,
-    this.releaseTitle,
-    this.label,
-    this.tags = const [],
-    this.isrcs = const [],
-    this.lengthMs,
-    this.disambiguation,
-  });
-  final String mbid, title, artist;
-  final double score;
-  final String? firstReleaseDate, releaseTitle, label, disambiguation;
-  final List<String> tags, isrcs;
-  final int? lengthMs;
-}
-
-/// A track found in a public music catalogue (Deezer, GetSongBPM, Last.fm).
-class CatalogMatch {
-  CatalogMatch({
-    required this.source,
-    required this.title,
-    required this.artist,
-    this.album,
-    this.durationMs,
-    this.bpm,
-    this.releaseDate,
-    this.genres = const [],
-    this.label,
-    this.isrc,
-    this.key,
-    this.artworkUrl,
-  });
-  final String source, title, artist;
-  String? album, releaseDate, label, isrc;
-
-  /// A cover image of the release (Deezer, iTunes, Discogs), when known.
-  String? artworkUrl;
-
-  /// Musical key in any notation ("Am", "8A", "1m").
-  String? key;
-  int? durationMs;
-  double? bpm;
-  List<String> genres;
+/// The service will not answer anything more this run: over its quota, or it
+/// refuses the key.
+class SourceDownException extends OnlineException {
+  SourceDownException(super.message);
 }
 
 /// Everything DJ Assistant asks the metadata services. Each method throws
@@ -71,52 +29,33 @@ abstract class Online {
   Never _na(String what) =>
       throw OnlineException('$what are not available in this build');
 
-  Future<List<MbRecording>> musicbrainzRecordings(
+  /// Songs YouTube Music finds for [query] (no key).
+  Future<List<YtItem>> ytmusicSongs(String query) async =>
+      _na('YouTube Music lookups');
+
+  /// The release year of a YouTube Music album page.
+  Future<int?> ytmusicAlbumYear(String albumId) async =>
+      _na('YouTube Music lookups');
+
+  /// Videos YouTube finds for [query] (no key).
+  Future<List<YtItem>> ytmusicVideos(String query) async =>
+      _na('YouTube lookups');
+
+  /// A video's tags and dates.
+  Future<YtVideoInfo> ytmusicVideo(String videoId) async =>
+      _na('YouTube lookups');
+
+  /// What a live Google search says about a track, read by Gemini. Null when
+  /// the search does not clearly find it.
+  Future<GoogleTrack?> googleTrack(
+    String apiKey,
     String artist,
     String title,
-  ) async => _na('online services');
-
-  /// The free Deezer catalogue (no key).
-  Future<List<CatalogMatch>> deezerLookup(String artist, String title) async =>
-      _na('music catalogue lookups');
-
-  /// Apple's iTunes catalogue (no key): canonical title and artist, album,
-  /// year, genre and a cover image. Ideas from CrateMate (MIT).
-  Future<List<CatalogMatch>> itunesLookup(String artist, String title) async =>
-      _na('iTunes lookups');
-
-  /// Discogs (free personal token): release, year, label, genre and style
-  /// (the detailed electronic sub-genres) and a cover image.
-  Future<List<CatalogMatch>> discogsLookup(
-    String token,
-    String artist,
-    String title,
-  ) async => _na('Discogs lookups');
+  ) async => _na('Google searches');
 
   /// The bytes at [url] (cover images), at most [maxBytes].
   Future<Uint8List> fetchBytes(String url, {int maxBytes = 4 << 20}) async =>
       _na('downloads');
-
-  /// GetSongBPM (free key): tempo and key.
-  Future<List<CatalogMatch>> getSongBpmLookup(
-    String apiKey,
-    String artist,
-    String title,
-  ) async => _na('GetSongBPM lookups');
-
-  /// Last.fm (free key): community genre and mood tags.
-  Future<CatalogMatch?> lastfmTrack(
-    String apiKey,
-    String artist,
-    String title,
-  ) async => _na('Last.fm lookups');
-
-  /// Last.fm similar tracks: (artist, title, match 0–1).
-  Future<List<(String, String, double)>> lastfmSimilar(
-    String apiKey,
-    String artist,
-    String title,
-  ) async => _na('Last.fm lookups');
 
   /// A Spotify playlist's or album's name and tracks ([kind] 'playlist' or
   /// 'album'), with app credentials "client id:client secret".
@@ -206,54 +145,40 @@ class ServiceInfo {
 /// the DJ turns them on; nothing is sent before that.
 const onlineServices = <ServiceInfo>[
   ServiceInfo(
+    'google_search',
+    'Google Search (AI)',
+    'Genre, year and the official spelling of artist and title, from a live '
+        'Google search that Gemini reads.',
+    'The artist and title text of tracks being looked up. Never audio, file '
+        'paths or listening history. Uses your Gemini API key; Google counts '
+        'each search against its quota and may charge for searches beyond the '
+        'free ones.',
+  ),
+  ServiceInfo(
+    'ytmusic',
+    'YouTube Music',
+    'Album, year, cover art and the official spelling of artist and title '
+        '(no key needed). It has no genres.',
+    'The artist and title text of tracks being looked up. Never audio, file paths or listening history.',
+  ),
+  ServiceInfo(
+    'ytvideos',
+    'YouTube videos',
+    'Genre from the tags of a track\'s videos, its year, and cover art (no '
+        'key needed).',
+    'The artist and title text of tracks being looked up. Never audio, file paths or listening history.',
+  ),
+  ServiceInfo(
     'gemini',
     'Google Gemini',
-    'BPM, key, energy, genre, mood and cue points heard in a 25-second snippet '
-        '(gemini-3.8-flash); standardised title, artist, version, album, year and '
-        'label; sound-alike vectors for duplicates and crate suggestions '
-        '(gemini-embedding-2); and the Assistant.',
-    'A 25-second mono 64 kbps snippet of each track analysed, its file and '
-        'folder name, its current tags and what the other services found. Needs '
-        'your own Gemini API key (aistudio.google.com → Get API key), kept in '
-        'Windows Credential Manager.',
-  ),
-  ServiceInfo(
-    'musicbrainz',
-    'MusicBrainz',
-    'Original release year, album and label, plus community genre tags.',
-    'The artist and title text of tracks being looked up. Never audio, file paths or listening history.',
-  ),
-  ServiceInfo(
-    'deezer',
-    'Deezer',
-    'Album, release date, label, genre and sometimes BPM from the free Deezer catalogue (no key needed).',
-    'The artist and title text of tracks being looked up. Never audio, file paths or listening history.',
-  ),
-  ServiceInfo(
-    'getsongbpm',
-    'GetSongBPM',
-    'BPM and musical key (with Camelot) from GetSongBPM.com.',
-    'The artist and title text of tracks being looked up. Never audio, file paths or listening history. Needs a free GetSongBPM API key (getsongbpm.com/api).',
-  ),
-  ServiceInfo(
-    'lastfm',
-    'Last.fm',
-    'Community genre and mood tags, and similar tracks for Discovery.',
-    'The artist and title text of tracks being looked up. Never audio, file paths or listening history. Needs a free Last.fm API key (last.fm/api/account/create).',
-  ),
-  ServiceInfo(
-    'itunes',
-    'Apple iTunes catalogue',
-    'The official spelling of title and artist, album, year, genre and a cover '
-        'image from Apple\'s catalogue (no key needed).',
-    'The artist and title text of tracks being looked up. Never audio, file paths or listening history.',
-  ),
-  ServiceInfo(
-    'discogs',
-    'Discogs',
-    'Release, year, label, genre and style (detailed electronic sub-genres) '
-        'and a cover image from Discogs.',
-    'The artist and title text of tracks being looked up. Never audio, file paths or listening history. Needs a free Discogs personal access token (discogs.com → Settings → Developers).',
+    'Energy, mood and cue points heard in a 25-second snippet '
+        '(gemini-3.8-flash); sound-alike vectors for duplicates and crate '
+        'suggestions (gemini-embedding-2); reading messy file names; and the '
+        'Assistant.',
+    'A 25-second mono 64 kbps snippet of each track analysed, its file name, '
+        'artist, title and genre. Needs your own Gemini API key '
+        '(aistudio.google.com → Get API key), kept in Windows Credential '
+        'Manager.',
   ),
   ServiceInfo(
     'spotify',
@@ -283,11 +208,20 @@ const onlineServices = <ServiceInfo>[
 ];
 
 /// Services that need a key, and the credential each is saved under.
-const keyedServices = {
-  'gemini',
-  'discogs',
+/// The [ServiceInfo] of a service.
+ServiceInfo? serviceInfo(String id) =>
+    onlineServices.where((s) => s.id == id).firstOrNull;
+
+const keyedServices = {'gemini', 'spotify', 'youtube'};
+
+/// Services DJ Assistant used up to 3.1. Their switches and saved keys are
+/// deleted when a library is opened (see `forgetRetiredServices`).
+const retiredServices = [
+  'musicbrainz',
+  'deezer',
+  'catalogs',
   'getsongbpm',
   'lastfm',
-  'spotify',
-  'youtube',
-};
+  'itunes',
+  'discogs',
+];

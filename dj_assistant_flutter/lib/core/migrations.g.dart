@@ -418,7 +418,7 @@ CREATE TABLE track_embeddings (
 );
 CREATE INDEX idx_track_embeddings_sha ON track_embeddings(audio_sha256);
 ''',
-  // 3.1: the Librarian's answers by artist and title (re-runs, copies and
+  // 3.1: the online answers by artist and title (re-runs, copies and
   // resumed runs ask no service again), and playlist links turned into crates.
   r'''
 CREATE TABLE metadata_lookup_cache (
@@ -460,5 +460,10 @@ CREATE TABLE transcode_check (
     cutoff_khz REAL,
     checked_at INTEGER NOT NULL
 );
+''',
+  // 4.0: tracks checked by the services used until 3.1 have not been seen by
+  // the new tag sources yet.
+  r'''
+DELETE FROM catalog_checked;
 ''',
 ];

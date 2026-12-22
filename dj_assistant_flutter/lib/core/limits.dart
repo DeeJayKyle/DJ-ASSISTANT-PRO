@@ -3,9 +3,6 @@ import 'catalogue.dart';
 /// Every number that bounds a feature, in one place. Nothing is limited
 /// unless the DJ sets a limit in Settings → Limits and batch sizes: each value
 /// is stored as `limit_<key>` (a whole number) and missing means no limit.
-///
-/// Rates set by online services themselves (MusicBrainz: one request a
-/// second) are not limits on how much is done, only on how fast, and stay.
 class LimitDef {
   const LimitDef(
     this.key,
